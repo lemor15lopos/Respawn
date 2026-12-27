@@ -355,10 +355,8 @@ $("#menu").onclick=()=>$("#app").classList.toggle("abierto");
 /* ---------- temas ---------- */
 function dialogoTema(){
   const cambiar=(k,v)=>guardarTema({...tema,[k]:v});
-  const listos={"Neón":BASE,"Lava":{nombre:"Lava",fondo:"#140808",fondo2:"#220d0d",panel:"#351414",texto:"#fff1e8",suave:"#c49a8a",acento:"#ff3d2e",acento2:"#ffa600",radio:4,fuente:"redonda"},
-    "Matrix":{nombre:"Matrix",fondo:"#000000",fondo2:"#06110a",panel:"#0c2214",texto:"#b9ffcb",suave:"#4fa36a",acento:"#0f9d3a",acento2:"#39ff6a",radio:0,fuente:"mono",compacto:true},
-    "Océano":{nombre:"Océano",fondo:"#06131f",fondo2:"#0a1f33",panel:"#11304d",texto:"#e6f6ff",suave:"#7fa8c4",acento:"#0077ff",acento2:"#00d4ff",radio:18}};
-  const rapidos=el("div",{className:"colores"},...Object.entries(listos).map(([n,t])=>boton(n,()=>{guardarTema(t);dialogoTema()})));
+  const rapidos=el("div",{className:"colores"},...LISTOS.map(t=>boton(t.nombre,()=>{guardarTema(t);dialogoTema()})));
+  const efecto=el("select",{onchange:e=>cambiar("efecto",e.target.value)},...EFECTOS.map(f=>el("option",{textContent:f,selected:f===tema.efecto})));
   const colores=el("div",{className:"colores"},...COLORES.map(c=>el("label",{},c,el("input",{type:"color",value:tema[c],oninput:e=>cambiar(c,e.target.value)}))));
   const radio=el("input",{type:"range",min:0,max:24,value:tema.radio,oninput:e=>cambiar("radio",+e.target.value)});
   const fuente=el("select",{onchange:e=>cambiar("fuente",e.target.value)},...Object.keys(FUENTES).map(f=>el("option",{textContent:f,selected:f===tema.fuente})));
@@ -372,7 +370,7 @@ function dialogoTema(){
     if(f.size>2e6) return avisar("Máximo 2 MB");
     const r=new FileReader(); r.onload=()=>{ponerImagen(r.result); try{localStorage.setItem("imagen",r.result)}catch{avisar("No se pudo guardar la imagen")}}; r.readAsDataURL(f);
   }});
-  dialogo("Temas", rapidos, colores, el("label",{},"Redondez",radio), el("label",{},"Fuente",fuente), el("label",{},"Modo compacto",compacto),
+  dialogo("Temas", rapidos, el("label",{},"Efecto",efecto), colores, el("label",{},"Redondez",radio), el("label",{},"Fuente",fuente), el("label",{},"Modo compacto",compacto),
     el("label",{},"Instalar un .tema",archivo), el("label",{},"Imagen de fondo (solo tú la ves)",imagen),
     boton("Exportar mi tema",async()=>{
       const n=await pedir("Nombre del tema",tema.nombre,30); if(!n) return; cambiar("nombre",n);
