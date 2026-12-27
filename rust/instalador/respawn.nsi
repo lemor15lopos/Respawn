@@ -40,7 +40,7 @@ Section
   CreateShortcut "$SMPROGRAMS\Respawn.lnk" "$INSTDIR\Respawn.exe"
   CreateShortcut "$DESKTOP\Respawn.lnk" "$INSTDIR\Respawn.exe"
   WriteRegStr HKCU "${CLAVE}" "DisplayName" "Respawn"
-  WriteRegStr HKCU "${CLAVE}" "DisplayVersion" "4.2.0"
+  WriteRegStr HKCU "${CLAVE}" "DisplayVersion" "4.2.1"
   WriteRegStr HKCU "${CLAVE}" "DisplayIcon" "$INSTDIR\Respawn.exe"
   WriteRegStr HKCU "${CLAVE}" "UninstallString" '"$INSTDIR\Desinstalar.exe"'
   WriteRegDWORD HKCU "${CLAVE}" "NoModify" 1

@@ -1027,6 +1027,8 @@ component Redactor inherits Rectangle {
     out property <int> cual;
     property <Hecho> hecho;
     property <bool> movida;
+    property <string> aqui: Datos.canal;
+    changed aqui => { root.sug = []; root.emojis = false; }
     function mirar() { root.sug = Datos.sugerir(campo.text, campo.cursor-position-byte-offset); root.cual = 0; root.movida = false; }
     public function insertar(e: string) {
         root.hecho = Datos.completar(campo.text, campo.cursor-position-byte-offset, { tipo: "orden", id: "0|" + e });

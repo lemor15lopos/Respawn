@@ -14,6 +14,7 @@ probar(async () => {
   const sug = async (a, t) => { await a.di("borrador " + t); return JSON.parse(await a.di("sugiere " + t)); };
   await espera(600); let l = await sug(ana, "/"); ver("al escribir / salen los comandos", l.length === 8 && l.every(x => x.startsWith("/")), l);
   ver("filtra", (await sug(ana, "/encu")).join() === "/encuesta"); l = await sug(ana, "/encuesta "); ver("opciones", l.join().startsWith("pregunta,opciones"), l); ver("menciones", (await sug(ana, "hola @br")).join() === "bru"); l = await sug(ana, "eso :fueg"); ver("emojis", l[0]?.startsWith("🔥"), l); await ana.di("borrador ");
+  await ana.di("texto /"); await espera(200); await ana.foto("ordenes"); await ana.di("borrador ");
   await ana.di("enviar /dado"); await ana.hasta("/dado", v => v.mensajes.at(-1)?.startsWith("RespawnIA:") && v.extra.botones?.startsWith("ana ha usado /dado"));
   await ana.di("enviar /encuesta pregunta: ¿Cena? opciones: Pizza | Tortilla"); await bru.hasta("encuesta con botones", v => /Pizza/.test(v.extra.botones)); await bru.foto("encuesta");
   const o = (await bru.ver()).extra.botones?.split("|")[1].split(",").find(x => x.includes("Tortilla")); await bru.di("boton 📊|" + o); await ana.hasta("bru vota y se cuenta", v => /1/.test(v.mensajes.at(-1)) && /Tortilla/.test(v.mensajes.at(-1)));

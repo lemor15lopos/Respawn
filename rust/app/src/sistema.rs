@@ -201,6 +201,9 @@ mod so {
         i.map(|i| i.into_rgba8()).and_then(|i| crate::archivos::guardar_png("imagen", i.width(), i.height(), i.into_raw())).into_iter().collect()
     }
     pub fn activa() -> bool {
+        if cfg!(feature = "prueba") && std::env::var_os("RESPAWN_ATENTO").is_some() {
+            return true;
+        }
         let mut p = 0;
         // SAFETY: llamadas sin requisitos previos; `p` es una variable local válida.
         unsafe { GetWindowThreadProcessId(GetForegroundWindow(), &mut p) };
