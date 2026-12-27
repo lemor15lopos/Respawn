@@ -19,7 +19,7 @@ Chat con servidores, canales, rangos, llamadas con cámara y pantalla compartida
 - **Hablarle:** `@bot_respawn` o `@RespawnIA` y tu pregunta.
 - **Comandos:** escribe `/` y elige. `/ayuda` los enseña todos: dados, encuestas, sorteos, niveles, cumpleaños, recordatorios, avisos, silencios, expulsiones, tickets, roles con botones, `/resumen`, `/traducir` y más.
 - **Voz:** `/tts entrar` lee en voz alta el chat del canal durante la llamada.
-- **Mencionar personas:** escribe `@` y elige.
+- **Mencionar personas:** escribe `@` y elige. `@todos` avisa a todo el canal; en los ajustes del servidor se puede dejar solo para moderadores.
 - Se configura en el programa, en **Ajustes del servidor > Bot**.
 
 ## Base de datos (Supabase)

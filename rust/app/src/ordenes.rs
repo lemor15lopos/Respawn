@@ -63,8 +63,8 @@ pub fn sugerir(t: &str, n: i32, gente: impl Iterator<Item = Fila>, l: &[Orden]) 
     let Some(antes) = t.get(..n.max(0) as usize) else { return vec![] };
     if let Some((_, q)) = a_medias(antes, '@') {
         let q = q.to_lowercase();
-        let mut l: Vec<Fila> = gente.filter(|f| f.detalle.starts_with(q.as_str()) || llano(&f.texto).contains(&llano(&q))).collect();
-        l.sort_by_key(|f| (!f.texto.to_lowercase().starts_with(&q) && !f.detalle.starts_with(q.as_str()), !f.viva, f.texto.to_lowercase()));
+        let mut l: Vec<Fila> = gente.filter(|f| f.detalle.starts_with(q.as_str()) || f.detalle != "todos" && llano(&f.texto).contains(&llano(&q))).collect();
+        l.sort_by_key(|f| (f.detalle != "todos", !f.texto.to_lowercase().starts_with(&q) && !f.detalle.starts_with(q.as_str()), !f.viva, f.texto.to_lowercase()));
         l.truncate(6);
         return l;
     }

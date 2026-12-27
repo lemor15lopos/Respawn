@@ -887,6 +887,7 @@ declare k text := public.name_key(coalesce(nullif(new.display_name,''),new.usern
 begin
   if tg_op='UPDATE' and new.display_name is not distinct from old.display_name then return new; end if;
   if k='' then new.display_name := ''; k := public.name_key(new.username); end if;
+  if k in ('todos','everyone') or (tg_op='INSERT' and new.username in ('todos','everyone')) then raise exception 'Ese nombre está reservado'; end if;
   perform pg_advisory_xact_lock(hashtextextended(k,7));
   if exists(select 1 from public.profiles p where p.id<>new.id and (public.name_key(p.username)=k or public.name_key(p.display_name)=k)) then
     raise exception 'Ese nombre ya está en uso'; end if;
@@ -1567,6 +1568,14 @@ begin
   end if;
 end $$;
 
+-- @todos avisa a todo el canal. Lo decide el servidor: nadie puede marcarlo a mano
+alter table public.servers add column if not exists everyone_open boolean not null default true;
+grant update(everyone_open) on public.servers to authenticated;
+alter table public.messages add column if not exists everyone boolean not null default false;
+create or replace function public.names_all(c uuid,u uuid,t text) returns boolean language sql security definer stable set search_path='' as $$
+  select t ~* '(^|[^a-z0-9_.@])@(todos|everyone)($|[^a-z0-9_])' and exists(select 1 from public.channels ch join public.servers s on s.id=ch.server_id
+    where ch.id=c and (s.everyone_open or public.is_staff(s.id,u))) and not exists(select 1 from public.profiles where id=u and is_bot) $$;
+revoke execute on function public.names_all(uuid,uuid,text) from public,anon,authenticated;
 create or replace function public.on_message() returns trigger language plpgsql security definer set search_path='' as $$
 declare espera int; srv uuid;
 begin
@@ -1576,10 +1585,12 @@ begin
     if new.content is distinct from old.content then
       new.edited_at := case when old.content like '📞 %' and new.content like '📞 %' then old.edited_at else now() end;
     else new.edited_at := old.edited_at; end if;
+    new.everyone := case when new.content is distinct from old.content then public.names_all(new.channel_id,new.user_id,new.content) else old.everyone end;
     return new;
   end if;
+  new.everyone := false;
   if new.user_id=public.bot() then return new; end if;
-  new.card := null;
+  new.card := null; new.everyone := public.names_all(new.channel_id,new.user_id,new.content);
   if (select count(*) from public.messages where user_id=new.user_id and created_at>now()-interval '10 seconds')>=25 then
     raise exception 'Vas demasiado rápido. Espera unos segundos';
   end if;

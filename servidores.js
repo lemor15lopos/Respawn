@@ -154,14 +154,14 @@ async function ajustes(id,pestana="General"){
   if(pestana==="General"){
     nodos.push(boton("Invitar con un enlace",()=>app.invitar(d.s)));
     if(d.puede("server")){
-      const n=entrada(d.s.name,40), desc=entrada(d.s.description,200), cara=el("span",{className:"ava cambiable",title:"Cambiar icono",textContent:d.s.name.slice(0,2).toUpperCase()}); let foto=null;
+      const n=entrada(d.s.name,40), desc=entrada(d.s.description,200), aTodos=el("input",{type:"checkbox",checked:d.s.everyone_open!==false}), cara=el("span",{className:"ava cambiable",title:"Cambiar icono",textContent:d.s.name.slice(0,2).toUpperCase()}); let foto=null;
       if(d.s.icon_path){ cara.style.backgroundImage=`url("${publica(d.s.icon_path)}")`; cara.textContent=""; }
       const cambiar=async()=>{ const f=await app.elegirFoto("servidor"); if(f){ foto=f; cara.textContent=""; cara.style.backgroundImage=`url("${URL.createObjectURL(f)}")`; } }; cara.onclick=cambiar;
       nodos.push(boton("Anular el enlace permanente",async()=>{ ok(await db.rpc("new_invite",{s:id})); listo(); }),
-        campo("Nombre",n),campo("Descripción",desc),el("div",{className:"fila"},cara,boton("Cambiar icono",cambiar)),
+        campo("Nombre",n),campo("Descripción",desc),el("label",{className:"linea"},aTodos,"Cualquier miembro puede mencionar a @todos"),el("div",{className:"fila"},cara,boton("Cambiar icono",cambiar)),
         boton("Guardar",async()=>{
           try{
-            const c={name:n.value.trim()||d.s.name,description:desc.value};
+            const c={name:n.value.trim()||d.s.name,description:desc.value,everyone_open:aTodos.checked};
             const ruta=await app.subirImagen(foto,"servidor"); if(ruta) c.icon_path=ruta;
             ok(await db.from("servers").update(c).eq("id",id)); if(ruta&&d.s.icon_path) await db.storage.from("perfiles").remove([d.s.icon_path]); listo();
           }catch(x){ avisar(x.message); }
@@ -268,6 +268,7 @@ return {
   miembros:()=>abierto?.miembros.map(m=>m.user_id),
   color:u=>abierto?.rolesDe(u)[0]?.color,
   modera:()=>!!abierto?.puede("messages"),
+  todos:()=>!!abierto && (abierto.s.everyone_open!==false || abierto.puede("messages")),
   icono:s=>s.icon_path?publica(s.icon_path):null
 };
 }

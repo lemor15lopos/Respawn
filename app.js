@@ -82,6 +82,7 @@ function confirmar(titulo,texto,accion,fn){
 function avatar(p,conEstado){
   const a=el("span",{className:"ava "+(p?.frame||"")});
   if(p?.avatar_path) a.style.backgroundImage=`url("${publica(p.avatar_path)}")`;
+  else if(p?.id===BOT) a.style.backgroundImage='url("bot.png")';
   else { a.textContent=p?[...nombre(p)][0].toUpperCase():"?"; a.style.color=p?.color; }
   if(conEstado) a.append(el("i",{className:enLinea.get(p?.id)||""}));
   return a;
@@ -221,6 +222,7 @@ $("#login").onsubmit = async e=>{
     let r;
     if(!$("#campo-usuario").hidden){
       const username=$("#usuario").value.trim().toLowerCase();
+      if(TODOS.test(username)) return decir("Ese nombre está reservado");
       if(!/^[a-z0-9_]{3,20}$/.test(username)) return decir("Usuario: de 3 a 20 letras sin acentos, números o _");
       r = await db.auth.signUp({email,password,options:{data:{username}}});
       if(!r.error && !r.data.session) return decir("Revisa tu correo para confirmar la cuenta");
@@ -316,7 +318,7 @@ async function irA(id){
 }
 
 /* ---------- sin leer y avisos ---------- */
-const meNombra = m => new RegExp(`(^|[^a-z0-9_.@])@${yo.username}(?![a-z0-9_])`,"i").test(partir(m.content).texto);
+const TODOS = /^(todos|everyone)$/, meNombra = m => !!m.everyone || new RegExp(`(^|[^a-z0-9_.@])@${yo.username}(?![a-z0-9_])`,"i").test(partir(m.content).texto);
 function guardarLeidos(){ guardado.poner("visto:"+yo.id,visto); guardado.poner("sinleer:"+yo.id,[...sinLeer]); pintarGlobos(); }
 function contar(m){
   visto=Math.max(visto,m.id);
@@ -794,7 +796,7 @@ function pintarMensaje(m){
   if(mio) acciones.push(botonIcono("editar","Editar",()=>editar(m)));
   if(mio||srv.modera()) acciones.push(botonIcono("borrar","Borrar",()=>borrar(m)));
   const cara=avatar(p); cara.onclick=()=>verPerfil(m.user_id);
-  const contenido=el("div",{className:"contenido"+(texto&&soloEmojis(texto)?" enorme":"")},...formatear(texto,mencion));
+  const contenido=el("div",{className:"contenido"+(texto&&soloEmojis(texto)?" enorme":"")},...formatear(texto,u=>m.everyone&&TODOS.test(u)?el("span",{className:"mencion amí",textContent:"@"+u}):mencion(u)));
   if(m.edited_at) contenido.append(el("small",{className:"marca",textContent:" (editado)"}));
   const cuerpo=el("div",{className:"cuerpo"},cabeza,contenido);
   if(a) cuerpo.prepend(cita(a));
@@ -948,6 +950,7 @@ function sugerir(){
       const c=indice.get(canal), ids=srv.miembros()||[c?.dm_a,c?.dm_b];
       sug=ids.filter(i=>i&&i!==yo.id).map(i=>perfiles.get(i)).filter(p=>p&&(p.username.startsWith(q)||llano(nombre(p)).includes(q))).slice(0,8)
         .map(p=>({v:"@"+p.username+" ",largo,nodos:()=>[avatar(p),el("span",{textContent:nombre(p)}),el("small",{textContent:"@"+p.username})]}));
+      if(srv.todos()&&"todos".startsWith(q)) sug.unshift({v:"@todos ",largo,nodos:()=>[icono("amigos"),el("span",{textContent:"@todos"}),el("small",{textContent:"Avisa a todo el canal"})]});
     } else if(q.length>1) sug=EMOJIS.filter(x=>llano(x.n).startsWith(q)).slice(0,8).map(x=>({v:x.e+" ",largo,nodos:()=>[el("span",{textContent:x.e}),el("span",{textContent:x.n})]}));
   }
   pintarSugerencias();

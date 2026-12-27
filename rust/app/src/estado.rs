@@ -119,6 +119,9 @@ fn nombra(texto: &str, usuario: &str) -> bool {
     let palabra = |c: char| c.is_ascii_alphanumeric() || c == '_';
     t.match_indices(&busca).any(|(i, _)| !t[..i].ends_with(palabra) && !t[i + busca.len()..].starts_with(palabra))
 }
+fn es_todos(u: &str) -> bool {
+    matches!(u, "todos" | "everyone")
+}
 fn cambiar_mencion(t: &str, nombre: &str, usuario: &str) -> String {
     let (busca, palabra) = (format!("@{nombre}"), |c: char| c.is_alphanumeric() || c == '_');
     let (mut s, mut i) = (String::new(), 0);
@@ -685,7 +688,7 @@ impl App {
             let foto = m.file_path.as_ref().and_then(|r| self.fotos.get(r)).cloned().flatten().filter(|_| !tapado);
             fotos.push(foto);
             let archivo = m.file_name.as_ref().filter(|_| !tapado).map_or(String::new(), |n| format!("{}{n} · {}", if !m.es_nota() { "" } else if self.sonando.is_some_and(|s| s.0 == m.id) { "⏹ " } else { "▶ " }, archivos::tamano(m.file_size.unwrap_or(0))));
-            let quien = |u: &str| self.perfiles.values().find(|p| p.username == u).map(|p| (p.id.clone(), p.nombre().to_string()));
+            let quien = |u: &str| if m.everyone && es_todos(u) { Some(("todos".into(), u.to_string())) } else { self.perfiles.values().find(|p| p.username == u).map(|p| (p.id.clone(), p.nombre().to_string())) };
             let cola = if m.edited_at.is_some() { " <font color=\"#8b91b3\">\\(editado\\)</font>" } else { "" };
             let oculto = t.matches("||").count() > 1;
             let enorme = m.edited_at.is_none() && enorme(&t);
@@ -722,7 +725,7 @@ impl App {
             let cita: slint::SharedString = cita.map_or(String::new(), |c| self.mensajes.iter().find(|x| x.id == c).map_or("Mensaje anterior".into(), |x| format!("{}: {}", self.nombre(&x.user_id), resumen(x)))).into();
             let dia: slint::SharedString = dia.into();
             let seguido: bool = !nuevo && uso.is_empty() && cita.is_empty() && antes.as_ref().is_some_and(|a| a.0.user_id == m.user_id && (f - a.1).num_minutes() < 5);
-            let nombrado: bool = m.user_id != self.yo.id && nombra(partir(&m.content).1, &self.yo.username);
+            let nombrado: bool = m.user_id != self.yo.id && (m.everyone || nombra(partir(&m.content).1, &self.yo.username));
             let fijado: bool = m.pinned;
             let cara: slint::SharedString = self.perfiles.get(&m.user_id).map_or("", |p| p.cara()).into();
             let marco: slint::SharedString = self.perfiles.get(&m.user_id).map_or("", |p| &p.frame).into();
@@ -737,11 +740,12 @@ impl App {
             Err(e) => (false, e),
         };
         let silenciado = self.guardado.silenciados.contains(&id);
+        let todos = self.detalle.as_ref().filter(|d| d.s.everyone_open || d.puede("messages")).map(|_| Fila { tipo: "persona".into(), texto: "Avisar a todo el canal".into(), detalle: "todos".into(), icono: "@".into(), color: color(&self.aspecto.tema.acento), viva: true, ..Default::default() });
         let gente: Vec<Fila> = match (&self.detalle, c) {
             (Some(d), _) => d.miembros.iter().map(|m| m.user_id.as_str()).collect(),
             (None, Some(c)) => [&c.dm_a, &c.dm_b].into_iter().flatten().map(|u| u.as_str()).collect(),
             _ => vec![],
-        }.into_iter().filter(|u| *u != self.yo.id).filter_map(|u| Some(Fila { detalle: self.perfiles.get(u)?.username.as_str().into(), ..self.persona(u, 0, false, None) })).collect();
+        }.into_iter().filter(|u| *u != self.yo.id).filter_map(|u| Some(Fila { detalle: self.perfiles.get(u)?.username.as_str().into(), ..self.persona(u, 0, false, None) })).chain(todos).collect();
         let resp = self.respuesta.and_then(|r| self.mensajes.iter().find(|m| m.id == r)).map_or(String::new(), |m| format!("Respondes a {}: {}", self.nombre(&m.user_id), resumen(m)));
         self.ui(move |d| {
             let filas: Vec<crate::Mensaje> = filas.into_iter().zip(fotos).map(|(f, i)| f(i.map(slint::Image::from_rgba8).unwrap_or_default())).collect();
@@ -881,6 +885,7 @@ impl App {
                     l.push(texto("nombre", "Nombre", &d.s.name));
                     l.push(texto("desc", "Descripción", &d.s.description));
                     l.push(casilla("abierto", "Cualquier miembro puede invitar", d.s.invites_open));
+                    l.push(casilla("todos", "Cualquier miembro puede mencionar a @todos", d.s.everyone_open));
                     l.push(c("boton", "servidor-guardar", "Guardar"));
                     l.push(c("flojo", "enlace-anular", "Anular el enlace permanente"));
                 } else if !d.s.description.is_empty() {
@@ -1262,7 +1267,7 @@ impl App {
                 self.bus.copiar(e);
                 return Ok(());
             }
-            "servidor-guardar" => self.api.cambiar("servers", &[("id", &del)], json!({"name": valor(v, "nombre"), "description": valor(v, "desc"), "invites_open": marcado(v, "abierto")})).await.map(nada)?,
+            "servidor-guardar" => self.api.cambiar("servers", &[("id", &del)], json!({"name": valor(v, "nombre"), "description": valor(v, "desc"), "invites_open": marcado(v, "abierto"), "everyone_open": marcado(v, "todos")})).await.map(nada)?,
             "servidor-borrar" | "servidor-salir" => {
                 if orden == "servidor-borrar" {
                     self.api.borrar("servers", &[("id", &del)]).await?;
@@ -1443,6 +1448,9 @@ impl App {
                 return Ok(self.cerrar_dialogo());
             }
             "web" => {
+                if x == "persona:todos" {
+                    return Ok(());
+                }
                 if let Some(u) = x.strip_prefix("persona:") {
                     return self.ver_ficha(u).await;
                 }
@@ -1824,6 +1832,9 @@ impl App {
                         let u = usuario.trim().to_lowercase();
                         if !(3..=20).contains(&u.len()) || !u.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_') {
                             return Err(Fallo("Usuario: de 3 a 20 letras sin acentos, números o _".into()));
+                        }
+                        if es_todos(&u) {
+                            return Err(Fallo("Ese nombre está reservado".into()));
                         }
                         if !self.api.registrar(correo.trim(), &clave, &u).await? {
                             return Err(Fallo("Revisa tu correo para confirmar la cuenta".into()));
@@ -2240,7 +2251,7 @@ impl App {
         }
     }
     fn notificar(&self, m: &Mensaje) {
-        let nombrado = nombra(partir(&m.content).1, &self.yo.username);
+        let nombrado = m.everyone || nombra(partir(&m.content).1, &self.yo.username);
         if self.yo.status == "ocupado" || (self.guardado.silenciados.contains(&m.channel_id) && !nombrado) {
             return;
         }

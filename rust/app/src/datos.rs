@@ -17,7 +17,7 @@ pub struct Perfil {
 }
 impl Perfil {
     pub fn cara(&self) -> &str {
-        self.avatar_path.as_deref().unwrap_or("")
+        self.avatar_path.as_deref().unwrap_or(if self.id == BOT { CARA_BOT } else { "" })
     }
     pub fn nombre(&self) -> &str {
         if self.display_name.is_empty() { &self.username } else { &self.display_name }
@@ -46,6 +46,8 @@ pub struct Servidor {
     pub icon_path: Option<String>,
     #[serde(default = "si")]
     pub invites_open: bool,
+    #[serde(default = "si")]
+    pub everyone_open: bool,
 }
 fn si() -> bool {
     true
@@ -156,6 +158,8 @@ pub struct Mensaje {
     #[serde(default)]
     pub pinned: bool,
     #[serde(default)]
+    pub everyone: bool,
+    #[serde(default)]
     pub card: Option<Tarjeta>,
 }
 /// Lo que acompaña a los mensajes del bot: quién usó qué comando y sus botones.
@@ -174,6 +178,7 @@ pub struct Boton {
     pub c: String,
     pub off: bool,
 }
+pub const CARA_BOT: &str = "interno/bot.png";
 pub const BOT: &str = "b0700000-0000-4000-8000-000000000000";
 impl Mensaje {
     pub fn es_nota(&self) -> bool {

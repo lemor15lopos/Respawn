@@ -23,6 +23,10 @@ probar(async () => {
   await ana.di("enviar /nada de nada"); await ana.hasta("lo que no es comando se envía", v => v.mensajes.at(-1) === "ana: /nada de nada");
   await ana.di("enviar hola @BRU ven"); await bru.hasta("mención por nombre", v => v.mensajes.at(-1) === "ana: hola @BRU ven");
 
+  await ana.hasta("el bot tiene su cara", v => v.extra.carasBot > 0);
+  ver("sugiere @todos", (await sug(bru, "@to")).join() === "Avisar a todo el canal", await sug(bru, "@to")); await bru.di("borrador ");
+  await ana.di("enviar venga @todos"); await bru.hasta("@todos resalta a los demás", v => v.mensajes.at(-1) === "ana: venga @todos" && v.extra.nombrado); await bru.foto("todos"); ver("a quien lo escribe no", !(await ana.ver()).extra.nombrado);
+
   await ana.di("borrador a medias"); await ana.di("adjunto " + path.join(__dirname, "../app/ui/icono.png")); await ana.hasta("miniatura del adjunto", v => v.extra.adjuntos.length === 1 && +v.extra.adjuntos[0].split("|")[1] > 0);
   const n = path.join(SALIDA, "nota.txt"); fs.writeFileSync(n, "x"); await ana.di("adjunto " + n); await ana.hasta("se añaden, no se cambian", v => v.extra.adjuntos.length === 2); await ana.foto("adjuntos");
   await ana.di("pulsar captura"); await ana.hasta("captura de pantalla", v => v.extra.adjuntos.length === 3 && v.extra.adjuntos[2].startsWith("captura")); await ana.di("quitar 2"); await ana.di("quitar 0"); await ana.hasta("quitar uno", v => v.adjuntos === "nota.txt");
