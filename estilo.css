@@ -110,3 +110,17 @@ body.fx-synthwave{background:var(--imagen) center/cover,repeating-linear-gradien
 .fx-synthwave :is(header b,h1,h2){text-shadow:0 0 10px var(--acento)}
 body.compacto:is(.fx-cristal,.fx-translucido,.fx-synthwave) #mensajes li .cuerpo{background:none;border:0;box-shadow:none;backdrop-filter:none}
 .fx-cristal .ava{background-color:#0b1030aa}
+
+/* Servidores */
+#miembros{position:fixed;right:0;top:64px;bottom:72px;width:230px;overflow-y:auto;background:var(--fondo2);padding:10px;display:flex;flex-direction:column;gap:6px;border-radius:var(--radio) 0 0 var(--radio);box-shadow:-8px 0 24px #0006;z-index:5}
+#miembros h3{font-size:11px;text-transform:uppercase;color:var(--suave)}
+#miembros button,dialog .persona{display:flex;gap:10px;align-items:center}
+#tema-canal{color:var(--suave);font-size:12px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;min-width:0}
+header b{white-space:nowrap}
+#lista .categoria{background:none;padding:8px 2px 0;font-size:11px;text-transform:uppercase;color:var(--suave)}
+#lista .fila h3{align-self:center}
+.pestanas{display:flex;flex-wrap:wrap;gap:4px}.pestanas button{padding:6px 10px;font-size:13px}
+dialog label.linea{display:flex;gap:8px;align-items:center}
+dialog label.linea input{width:auto}
+button:disabled{opacity:.45;cursor:default}
+.fx-cristal #miembros{background:#1b2150d9;-webkit-backdrop-filter:blur(18px);backdrop-filter:blur(18px)}
