@@ -1,0 +1,101 @@
+[
+ {
+  "nombre": "Neón",
+  "fondo": "#0d0f17",
+  "fondo2": "#141826",
+  "panel": "#1b2033",
+  "texto": "#eef0ff",
+  "suave": "#8b91b3",
+  "acento": "#7c5cff",
+  "acento2": "#00e5c3",
+  "efecto": "ninguno"
+ },
+ {
+  "nombre": "Liquid Glass",
+  "fondo": "#0b1030",
+  "fondo2": "#ffffff",
+  "panel": "#ffffff",
+  "texto": "#ffffff",
+  "suave": "#d5dcff",
+  "acento": "#5ea8ff",
+  "acento2": "#c77dff",
+  "efecto": "cristal"
+ },
+ {
+  "nombre": "Translúcido",
+  "fondo": "#101418",
+  "fondo2": "#161c22",
+  "panel": "#232c35",
+  "texto": "#f2f5f7",
+  "suave": "#a3b1bd",
+  "acento": "#3d8bfd",
+  "acento2": "#38d9a9",
+  "efecto": "translucido"
+ },
+ {
+  "nombre": "Synthwave",
+  "fondo": "#12032b",
+  "fondo2": "#1d0a3d",
+  "panel": "#321061",
+  "texto": "#fdeaff",
+  "suave": "#b69ad9",
+  "acento": "#ff2e97",
+  "acento2": "#00e1ff",
+  "efecto": "synthwave"
+ },
+ {
+  "nombre": "Lava",
+  "fondo": "#140808",
+  "fondo2": "#220d0d",
+  "panel": "#351414",
+  "texto": "#fff1e8",
+  "suave": "#c49a8a",
+  "acento": "#ff3d2e",
+  "acento2": "#ffa600",
+  "efecto": "ninguno"
+ },
+ {
+  "nombre": "Matrix",
+  "fondo": "#000000",
+  "fondo2": "#06110a",
+  "panel": "#0c2214",
+  "texto": "#b9ffcb",
+  "suave": "#4fa36a",
+  "acento": "#0f9d3a",
+  "acento2": "#39ff6a",
+  "efecto": "ninguno"
+ },
+ {
+  "nombre": "Océano",
+  "fondo": "#06131f",
+  "fondo2": "#0a1f33",
+  "panel": "#11304d",
+  "texto": "#e6f6ff",
+  "suave": "#7fa8c4",
+  "acento": "#0077ff",
+  "acento2": "#00d4ff",
+  "efecto": "ninguno"
+ },
+ {
+  "nombre": "Claro",
+  "fondo": "#ffffff",
+  "fondo2": "#eef0f6",
+  "panel": "#dfe3ee",
+  "texto": "#1a1d2b",
+  "suave": "#5a6180",
+  "acento": "#5b3df0",
+  "acento2": "#00806c",
+  "efecto": "ninguno"
+ },
+ {
+  "nombre": "Medianoche",
+  "fondo": "#000000",
+  "fondo2": "#0a0a0f",
+  "panel": "#191924",
+  "texto": "#e9e9f2",
+  "suave": "#8f8fa6",
+  "acento": "#6d5cff",
+  "acento2": "#5fd4ff",
+  "efecto": "ninguno"
+ }
+]

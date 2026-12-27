@@ -1,0 +1,525 @@
+use crate::{sistema, 
+    datos::*,
+    estado::{color, letra, App, Valores},
+    Bus, Datos, Hablante, Video,
+};
+use nucleo::{vivo::Orden, Fallo, Res};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use slint::{ComponentHandle, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, VecModel};
+use std::{
+    cell::RefCell,
+    collections::{HashMap, HashSet},
+    sync::{atomic::{AtomicU32, Ordering::Relaxed}, Arc, Mutex},
+    time::{Duration, Instant},
+};
+
+static ANCHURA: AtomicU32 = AtomicU32::new(960);
+thread_local!(static FOTOS: RefCell<HashMap<String, Image>> = RefCell::default());
+
+const LLAMANDO: &str = "📞 Llamando…";
+const EN_CURSO: &str = "📞 Llamada en curso";
+const PERDIDA: &str = "📞 Llamada perdida";
+const RECHAZADA: &str = "📞 Llamada rechazada";
+
+#[derive(PartialEq)]
+struct Persona {
+    uid: String,
+    mudo: bool,
+    sordo: bool,
+    cam: String,
+    pan: String,
+}
+pub struct EnLlamada {
+    pub canal: String,
+    sala: String,
+    v: voz::Llamada,
+    gente: HashMap<String, Persona>,
+    unidos: HashSet<String>,
+    ausentes: HashMap<String, Instant>,
+    permitidos: HashSet<String>,
+    hablan: HashSet<String>,
+    mudo: bool,
+    sordo: bool,
+    dentro: bool,
+    mensaje: Option<i64>,
+    inicio: Option<Instant>,
+    llamar: Option<Instant>,
+    limite: Option<Instant>,
+    contestando: bool,
+    sin_micro: bool,
+    emite: [bool; 2],
+}
+pub struct Entrante {
+    pub id: i64,
+    canal: String,
+    hasta: Instant,
+}
+
+/// Lleva cada imagen a la ventana; si aún no ha pintado la anterior de ese vídeo, se salta.
+fn pintor(bus: &Bus) -> voz::Pintor {
+    let (v, ocupados) = (bus.ventana.clone(), Arc::new(Mutex::new(HashSet::<String>::new())));
+    Arc::new(move |_, flujo, c| {
+        if !ocupados.lock().unwrap().insert(flujo.into()) {
+            return;
+        }
+        let (f, o) = (flujo.to_string(), ocupados.clone());
+        let r = v.upgrade_in_event_loop(move |v| {
+            o.lock().unwrap().remove(&f);
+            let foto = Image::from_rgba8_premultiplied(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&c.rgba, c.ancho, c.alto));
+            let d = v.global::<Datos>();
+            let grande = d.get_grande() == f.as_str();
+            let w = v.window().size().width;
+            ANCHURA.store(if d.get_grande().is_empty() { w.min(960) } else { w.min(1920) }, Relaxed);
+            if grande {
+                d.set_grande_foto(foto.clone());
+            }
+            let m = d.get_videos();
+            if let Some((i, mut x)) = m.iter().enumerate().find(|(_, x)| x.flujo == f.as_str()) {
+                x.foto = foto.clone();
+                m.set_row_data(i, x);
+            }
+            FOTOS.with_borrow_mut(|m| m.insert(f, foto));
+        });
+        if r.is_err() {
+            ocupados.lock().unwrap().remove(flujo);
+        }
+    })
+}
+
+pub fn huella(canal: &str) -> String {
+    Sha256::digest(format!("voz:{canal}")).iter().take(12).map(|b| format!("{b:02x}")).collect()
+}
+
+impl App {
+    pub fn sonar(&self, n: &str) {
+        let a = &self.guardado.sonido;
+        if a.volumen > 0 {
+            self.sonidos.tocar(n, &a.estilo, a.volumen as f32 / 100.0);
+        }
+    }
+    fn repetir(&self, n: &str) {
+        let a = &self.guardado.sonido;
+        if a.volumen > 0 {
+            self.sonidos.repetir(n, &a.estilo, a.volumen as f32 / 100.0);
+        }
+    }
+    async fn miembros_de(&self, c: &Canal) -> Res<HashSet<String>> {
+        let Some(s) = &c.server_id else { return Ok(c.dm_a.iter().chain(&c.dm_b).cloned().collect()) };
+        let m: Vec<Value> = self.api.leer("members", &[("server_id", &format!("eq.{s}")), ("select", "user_id")]).await?;
+        Ok(m.iter().filter_map(|m| m["user_id"].as_str().map(Into::into)).collect())
+    }
+    fn unir_sala(&mut self, sala: String) {
+        let Some(l) = &mut self.llamada else { return };
+        l.sala = sala.clone();
+        let config = json!({"private": sala.starts_with("llamada:"), "presence": {"enabled": true, "key": l.v.ses}, "broadcast": {"self": false}, "postgres_changes": []});
+        let _ = self.vivo.send(Orden::Unir { canal: sala, config });
+    }
+    pub async fn entrar_llamada(&mut self, canal: &str, contestando: bool) -> Res<()> {
+        if self.llamada.as_ref().is_some_and(|l| l.canal == canal) {
+            return Ok(());
+        }
+        if !sistema::micro() {
+            self.avisar("Permite el micrófono para que te oigan");
+        }
+        self.colgar().await;
+        let c = self.canales.get(canal).cloned().ok_or_else(|| Fallo("Ese chat ya no está disponible".into()))?;
+        let permitidos = self.miembros_de(&c).await?;
+        self.traer_perfiles(permitidos.iter().cloned()).await?;
+        let v = voz::Llamada::new(uuid::Uuid::new_v4().to_string(), self.voz.clone(), pintor(&self.bus));
+        self.llamada = Some(EnLlamada {
+            canal: canal.into(), sala: String::new(), v, gente: HashMap::new(), unidos: HashSet::new(), ausentes: HashMap::new(), permitidos, hablan: HashSet::new(), mudo: false, sordo: false, dentro: false,
+            mensaje: None, inicio: None, llamar: None, limite: Some(Instant::now() + Duration::from_secs(20)), contestando, sin_micro: false, emite: [false; 2],
+        });
+        sistema::en_llamada(true);
+        self.unir_sala(format!("llamada:{canal}"));
+        self.pintar_llamada();
+        Ok(())
+    }
+    fn contarme(&self) {
+        let Some(l) = &self.llamada else { return };
+        let datos = json!({"u": self.yo.id, "mudo": l.mudo, "sordo": l.sordo, "cam": l.emite[0].then(|| l.v.flujo(voz::Que::Cam)), "pan": l.emite[1].then(|| l.v.flujo(voz::Que::Pan))});
+        let _ = self.vivo.send(Orden::Anunciar { canal: l.sala.clone(), datos: Some(datos) });
+    }
+    pub fn unido_a(&mut self, canal: &str) {
+        let Some(l) = self.llamada.as_mut().filter(|l| l.sala == canal) else { return };
+        if !l.dentro {
+            l.dentro = true;
+            l.limite = None;
+            if self.canales.get(&l.canal).is_some_and(|c| c.server_id.is_none()) && !l.contestando {
+                l.llamar = Some(Instant::now() + Duration::from_millis(900));
+            }
+            self.anunciar();
+        }
+        self.contarme();
+        self.pintar_llamada();
+    }
+    pub async fn rechazado(&mut self, canal: &str) {
+        let Some(l) = self.llamada.as_ref().filter(|l| l.sala == canal) else { return };
+        if canal.starts_with("llamada:") {
+            let sala = format!("llamada-abierta:{}", l.canal);
+            let _ = self.vivo.send(Orden::Dejar(canal.into()));
+            self.unir_sala(sala);
+        } else {
+            self.colgar().await;
+            self.avisar("No se pudo entrar en la llamada");
+        }
+    }
+    pub async fn presencia_llamada(&mut self, canal: &str, entran: &Value, salen: Option<&Value>) {
+        let yo = self.yo.id.clone();
+        let Some(l) = self.llamada.as_mut().filter(|l| l.sala == canal) else { return };
+        let vacio = serde_json::Map::new();
+        let entran = entran.as_object().unwrap_or(&vacio);
+        let fuera: Vec<String> = match salen {
+            Some(s) => s.as_object().unwrap_or(&vacio).keys().cloned().collect(),
+            None => l.gente.keys().filter(|k| !entran.contains_key(*k)).cloned().collect(),
+        };
+        for s in fuera {
+            if l.gente.contains_key(&s) {
+                l.ausentes.entry(s).or_insert_with(|| Instant::now() + Duration::from_secs(8));
+            }
+        }
+        let mut nuevos = false;
+        for (ses, x) in entran {
+            let Some(m) = x["metas"].as_array().and_then(|m| m.last()) else { continue };
+            let uid = m["u"].as_str().unwrap_or_default();
+            if *ses == l.v.ses || uid == yo || !l.permitidos.contains(uid) {
+                continue;
+            }
+            l.ausentes.remove(ses);
+            let p = Persona { uid: uid.into(), mudo: m["mudo"] == true, sordo: m["sordo"] == true, cam: m["cam"].as_str().unwrap_or_default().into(), pan: m["pan"].as_str().unwrap_or_default().into() };
+            if l.gente.insert(ses.clone(), p).is_none() {
+                nuevos = true;
+                l.v.par(ses);
+                l.v.volumen(ses, self.guardado.volumenes.get(uid).copied().unwrap_or(100) as f32 / 100.0);
+            }
+        }
+        if nuevos {
+            self.sonar("entra");
+            self.contestada().await;
+        }
+        self.pintar_llamada();
+    }
+    async fn anotar(&mut self, id: i64, t: &str) {
+        let r = self.api.cambiar::<Mensaje>("messages", &[("id", &format!("eq.{id}"))], json!({"content": t})).await;
+        for m in r.unwrap_or_default() {
+            self.poner(m);
+        }
+        self.pintar_chat();
+    }
+    async fn contestada(&mut self) {
+        let Some(l) = self.llamada.as_mut().filter(|l| l.inicio.is_none()) else { return };
+        l.inicio = Some(Instant::now());
+        l.limite = None;
+        l.llamar = None;
+        let m = l.mensaje;
+        self.sonidos.parar();
+        if let Some(m) = m {
+            self.anotar(m, EN_CURSO).await;
+        }
+    }
+    pub async fn colgar(&mut self) {
+        let Some(l) = self.llamada.take() else { return };
+        sistema::en_llamada(false);
+        self.sonidos.parar();
+        self.sonar("colgar");
+        let _ = self.vivo.send(Orden::Emitir { canal: l.sala.clone(), evento: "adios".into(), datos: json!({"de": l.v.ses}) });
+        let _ = self.vivo.send(Orden::Dejar(l.sala.clone()));
+        self.anunciar();
+        self.pintar_llamada();
+        if let Some(m) = l.mensaje {
+            let t = l.inicio.map_or(PERDIDA.into(), |i| match i.elapsed().as_secs() {
+                s @ 0..60 => format!("📞 Llamada de {s} s"),
+                s => format!("📞 Llamada de {} min", (s + 30) / 60),
+            });
+            self.anotar(m, &t).await;
+        }
+    }
+    async fn fuera(&mut self, ses: &str) {
+        let Some(l) = &mut self.llamada else { return };
+        l.ausentes.remove(ses);
+        if l.gente.remove(ses).is_none() {
+            return;
+        }
+        l.unidos.remove(ses);
+        l.v.quitar(ses);
+        let solo = l.gente.is_empty() && self.canales.get(&l.canal).is_none_or(|c| c.server_id.is_none());
+        self.sonar("sale");
+        if solo {
+            self.colgar().await;
+        }
+        self.pintar_llamada();
+    }
+    pub async fn evento_llamada(&mut self, canal: &str, evento: &str, mut datos: Value) {
+        let yo = self.yo.id.clone();
+        let Some(l) = self.llamada.as_mut().filter(|l| l.sala == canal) else { return };
+        let de = datos["de"].as_str().unwrap_or_default().to_string();
+        let uid = datos["u"].as_str().unwrap_or_default();
+        match evento {
+            "adios" => self.fuera(&de).await,
+            "senal" if datos["para"] == l.v.ses.as_str() && uid != yo && l.permitidos.contains(uid) && l.gente.get(&de).is_none_or(|p| p.uid == uid) => {
+                l.v.recibir(&de, json!({"desc": datos["desc"].take(), "cand": datos["cand"].take()}))
+            }
+            _ => {}
+        }
+    }
+    pub fn voz(&mut self, a: voz::Aviso) {
+        let Some(l) = &mut self.llamada else { return };
+        match a {
+            voz::Aviso::Senal { para, mut datos } => {
+                datos["de"] = json!(l.v.ses);
+                datos["u"] = json!(self.yo.id);
+                datos["para"] = json!(para);
+                let _ = self.vivo.send(Orden::Emitir { canal: l.sala.clone(), evento: "senal".into(), datos });
+            }
+            voz::Aviso::Estado { ses, unido } => {
+                if unido { l.unidos.insert(ses) } else { l.unidos.remove(&ses) };
+                self.pintar_llamada();
+            }
+        }
+    }
+
+    pub async fn mensaje_de_llamada(&mut self, m: &Mensaje, nuevo: bool) {
+        if !nuevo {
+            if m.content != LLAMANDO && self.entrante.as_ref().is_some_and(|e| e.id == m.id) {
+                self.fin_entrante();
+            }
+            return;
+        }
+        if m.user_id == self.yo.id {
+            return;
+        }
+        let aqui = self.llamada.as_ref().filter(|l| l.canal == m.channel_id);
+        if m.content == RECHAZADA && aqui.is_some_and(|l| l.inicio.is_none()) {
+            self.colgar().await;
+            return self.avisar("Ha rechazado la llamada");
+        }
+        let privado = self.canales.get(&m.channel_id).is_some_and(|c| c.server_id.is_none());
+        let reciente = (chrono::Local::now() - fecha(&m.created_at)).num_seconds() < 40;
+        if m.content != LLAMANDO || !privado || !reciente || self.llamada.as_ref().is_some_and(|l| l.canal == m.channel_id) || self.entrante.is_some() {
+            return;
+        }
+        if self.yo.status == "ocupado" || self.guardado.silenciados.contains(&m.channel_id) || self.bloqueados.contains(&m.user_id) {
+            return;
+        }
+        self.entrante = Some(Entrante { id: m.id, canal: m.channel_id.clone(), hasta: Instant::now() + Duration::from_secs(40) });
+        if sistema::activa() || cfg!(not(target_os = "android")) {
+            self.repetir("entrante");
+        }
+        let n = self.nombre(&m.user_id);
+        self.ui(move |d| d.set_entrante(n.into()));
+    }
+    fn fin_entrante(&mut self) {
+        if let Some(e) = self.entrante.take() {
+            sistema::quitar_aviso(&e.canal, true);
+            self.sonidos.parar();
+            self.ui(|d| d.set_entrante("".into()));
+        }
+    }
+    pub async fn accion_llamada(&mut self, a: &str) -> Res<()> {
+        match a {
+            "entrar" => {
+                let Some(c) = self.canal.clone() else { return Ok(()) };
+                return self.entrar_llamada(&c, false).await;
+            }
+            "colgar" => self.colgar().await,
+            "contestar" => {
+                let Some(c) = self.entrante.as_ref().map(|e| e.canal.clone()) else { return Ok(()) };
+                self.fin_entrante();
+                self.ir(&c).await?;
+                return self.entrar_llamada(&c, true).await;
+            }
+            "rechazar" => {
+                let Some(c) = self.entrante.as_ref().map(|e| e.canal.clone()) else { return Ok(()) };
+                self.fin_entrante();
+                for m in self.api.crear::<Mensaje>("messages", json!({"channel_id": c, "content": RECHAZADA})).await? {
+                    self.poner(m);
+                }
+                self.pintar_chat();
+            }
+            "cam" | "pan" => {
+                let Some(l) = &self.llamada else { return Ok(()) };
+                let q = if a == "cam" { voz::Que::Cam } else { voz::Que::Pan };
+                if l.v.emite(q) {
+                    l.v.apagar(q);
+                    return Ok(());
+                }
+                let (f, bus) = (l.v.encender(q), self.bus.clone());
+                std::thread::spawn(move || {
+                    if !f() {
+                        bus.enviar(crate::estado::Accion::Aviso(if q == voz::Que::Cam { "No se pudo usar la cámara. Mira que esté conectada y que no la use otro programa" } else { "No se pudo compartir la pantalla" }.into()));
+                    }
+                });
+            }
+            "mudo" | "sordo" => {
+                let Some(l) = &mut self.llamada else { return Ok(()) };
+                if a == "mudo" {
+                    l.mudo = !l.mudo;
+                    l.sordo &= l.mudo;
+                } else {
+                    l.sordo = !l.sordo;
+                    l.mudo = l.sordo;
+                }
+                l.v.mudo(l.mudo);
+                l.v.sordo(l.sordo);
+                let s = if l.mudo { "silenciar" } else { "activar" };
+                self.sonar(s);
+                self.contarme();
+                self.pintar_llamada();
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+    pub fn poner_volumen(&mut self, uid: &str, v: &Valores) {
+        let n = v.get("volumen").and_then(|x| x.parse::<u32>().ok()).unwrap_or(4) * 25;
+        self.guardado.volumenes.insert(uid.into(), n);
+        if let Some(l) = &self.llamada {
+            for (s, _) in l.gente.iter().filter(|(_, p)| p.uid == uid) {
+                l.v.volumen(s, n as f32 / 100.0);
+            }
+        }
+        self.guardar();
+    }
+    pub async fn revisar_llamada(&mut self) -> Res<()> {
+        let Some(id) = self.llamada.as_ref().map(|l| l.canal.clone()) else { return Ok(()) };
+        let Some(c) = self.canales.get(&id).cloned() else {
+            self.colgar().await;
+            return Err(Fallo("Has salido de la llamada: ya no tienes acceso a ese canal".into()));
+        };
+        let p = self.miembros_de(&c).await?;
+        self.traer_perfiles(p.iter().cloned()).await?;
+        let Some(l) = &mut self.llamada else { return Ok(()) };
+        l.permitidos = p;
+        let sobran: Vec<String> = l.gente.iter().filter(|(_, p)| !l.permitidos.contains(&p.uid)).map(|(s, _)| s.clone()).collect();
+        for s in sobran {
+            self.fuera(&s).await;
+        }
+        Ok(())
+    }
+    pub async fn latido_llamada(&mut self) {
+        let ahora = Instant::now();
+        if self.entrante.as_ref().is_some_and(|e| e.hasta < ahora) {
+            self.fin_entrante();
+        }
+        let Some(l) = &mut self.llamada else { return };
+        let idos: Vec<String> = l.ausentes.iter().filter(|(_, t)| **t < ahora).map(|(s, _)| s.clone()).collect();
+        let vencida = l.limite.is_some_and(|t| t < ahora);
+        let (dentro, canal) = (l.dentro, l.canal.clone());
+        let niveles = l.v.niveles();
+        let hablan: HashSet<String> = niveles.into_iter().filter(|(_, n)| *n > 0.03).map(|(s, _)| s).collect();
+        let sin_micro = l.v.sin_micro();
+        let mut cambia = hablan != l.hablan || sin_micro != l.sin_micro;
+        l.v.anchura(ANCHURA.load(Relaxed));
+        let emite = [l.v.emite(voz::Que::Cam), l.v.emite(voz::Que::Pan)];
+        let cuenta = emite != l.emite;
+        l.emite = emite;
+        cambia |= cuenta;
+        l.hablan = hablan;
+        let avisa = sin_micro && !l.sin_micro;
+        l.sin_micro = sin_micro;
+        let llama = l.llamar.is_some_and(|t| t < ahora);
+        if llama {
+            l.llamar = None;
+        }
+        if cuenta {
+            self.contarme();
+        }
+        if avisa {
+            self.avisar("Sin micrófono: entras solo para escuchar");
+        }
+        for s in idos {
+            self.fuera(&s).await;
+        }
+        if vencida {
+            self.colgar().await;
+            return self.avisar(if dentro { "No contesta" } else { "No se pudo entrar en la llamada" });
+        }
+        if llama {
+            match self.api.crear::<Mensaje>("messages", json!({"channel_id": canal, "content": LLAMANDO})).await {
+                Ok(m) => {
+                    if let (Some(l), Some(m)) = (&mut self.llamada, m.first()) {
+                        l.mensaje = Some(m.id);
+                        l.limite = Some(ahora + Duration::from_secs(40));
+                    }
+                    m.into_iter().for_each(|m| self.poner(m));
+                    self.pintar_chat();
+                    self.repetir("saliente");
+                    self.pintar_llamada();
+                }
+                Err(e) => {
+                    self.colgar().await;
+                    self.avisar(e.0);
+                }
+            }
+        } else if cambia {
+            self.pintar_llamada();
+        }
+    }
+    pub fn pintar_llamada(&self) {
+        let Some(l) = &self.llamada else {
+            return self.ui(|d| {
+                d.set_en_llamada(false);
+                d.set_grande("".into());
+                d.set_videos(ModelRc::default());
+                FOTOS.with_borrow_mut(|m| m.clear());
+            });
+        };
+        let uno = |ses: &str, uid: &str, mudo: bool, sordo: bool, unido: bool| {
+            let p = self.perfiles.get(uid).cloned().unwrap_or_default();
+            Hablante { id: uid.into(), nombre: p.nombre().into(), letra: letra(p.nombre()).into(), color: color(&p.color), mudo, sordo, habla: !mudo && l.hablan.contains(ses), unido }
+        };
+        let mut g = vec![uno("", &self.yo.id, l.mudo || l.sin_micro, l.sordo, l.dentro)];
+        let mut otros: Vec<_> = l.gente.iter().collect();
+        otros.sort_by(|a, b| a.0.cmp(b.0));
+        g.extend(otros.into_iter().map(|(s, p)| uno(s, &p.uid, p.mudo, p.sordo, l.unidos.contains(s))));
+        let mut videos: Vec<(String, String, bool)> = vec![];
+        if l.emite[0] {
+            videos.push((l.v.flujo(voz::Que::Cam), "Tú".into(), false));
+        }
+        for p in l.gente.values() {
+            let n = self.nombre(&p.uid);
+            if !p.pan.is_empty() {
+                videos.push((p.pan.clone(), format!("Pantalla de {n}"), true));
+            }
+            if !p.cam.is_empty() {
+                videos.push((p.cam.clone(), n, false));
+            }
+        }
+        videos.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.0.cmp(&b.0)));
+        let emite = l.emite;
+        let titulo = self.canales.get(&l.canal).map(|c| self.titulo(c)).unwrap_or_default();
+        let estado = if !l.dentro { "Conectando…" } else if l.mensaje.is_some() && l.inicio.is_none() { "Llamando…" } else { "En llamada" };
+        let (mudo, sordo) = (l.mudo, l.sordo);
+        self.ui(move |d: &Datos| {
+            d.set_hablantes(ModelRc::new(VecModel::from(g)));
+            d.set_llamada_titulo(titulo.into());
+            d.set_llamada_estado(estado.into());
+            d.set_mudo(mudo);
+            d.set_sordo(sordo);
+            d.set_camara(emite[0]);
+            d.set_pantalla_compartida(emite[1]);
+            FOTOS.with_borrow_mut(|m| {
+                m.retain(|k, _| videos.iter().any(|v| v.0 == *k));
+                if !d.get_grande().is_empty() && !videos.iter().any(|v| v.0 == d.get_grande().as_str()) {
+                    d.set_grande("".into());
+                }
+                let l: Vec<Video> = videos.into_iter().map(|(f, n, _)| Video { foto: m.get(&f).cloned().unwrap_or_default(), flujo: f.into(), nombre: n.into() }).collect();
+                let viejos = d.get_videos();
+                if viejos.row_count() == l.len() && viejos.iter().zip(&l).all(|(a, b)| a.flujo == b.flujo && a.nombre == b.nombre) {
+                    return;
+                }
+                d.set_videos(ModelRc::new(VecModel::from(l)));
+            });
+            d.set_en_llamada(true);
+        });
+    }
+}
+
+#[cfg(test)]
+mod pruebas {
+    #[test]
+    fn huella_como_la_web() {
+        assert_eq!(super::huella("abc"), "b5e5acea67d360bfdae048e1");
+    }
+}

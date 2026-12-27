@@ -1,0 +1,114 @@
+//! Manejo por la entrada estándar, solo con la opción `prueba`.
+use crate::{estado::Accion, Bus, Datos, Ventana};
+use slint::{
+    platform::{Key, PointerEventButton, WindowEvent},
+    ComponentHandle, LogicalPosition, LogicalSize, Model, SharedString,
+};
+use std::io::{BufRead, Write};
+
+fn orden(v: &Ventana, l: &str) -> Option<()> {
+    let (o, x) = l.split_once(' ').unwrap_or((l, ""));
+    let w = v.window();
+    let dos = || x.split_once(' ').and_then(|(a, b)| Some((a.parse::<f32>().ok()?, b.parse::<f32>().ok()?)));
+    let d = v.global::<Datos>();
+    match o {
+        "clic" => {
+            let (a, b) = dos()?;
+            let position = LogicalPosition::new(a, b);
+            w.dispatch_event(WindowEvent::PointerMoved { position });
+            w.dispatch_event(WindowEvent::PointerPressed { position, button: PointerEventButton::Left });
+            w.dispatch_event(WindowEvent::PointerReleased { position, button: PointerEventButton::Left });
+        }
+        "raton" => {
+            let (a, b) = dos()?;
+            w.dispatch_event(WindowEvent::PointerMoved { position: LogicalPosition::new(a, b) });
+        }
+        "texto" | "intro" => {
+            let teclas: Vec<SharedString> = if o == "intro" { vec![Key::Return.into()] } else { x.chars().map(Into::into).collect() };
+            for text in teclas {
+                w.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+                w.dispatch_event(WindowEvent::KeyReleased { text });
+            }
+        }
+        "talla" => {
+            let (a, b) = dos()?;
+            w.set_size(LogicalSize::new(a, b));
+        }
+        "campo" => {
+            let (id, valor) = x.split_once('=')?;
+            let i = d.get_campos().iter().position(|c| c.id == id)? as i32;
+            match d.get_campos().row_data(i as usize)?.tipo.as_str() {
+                "casilla" => d.invoke_campo_marcado(i, valor == "1"),
+                "lista" => d.invoke_campo_indice(i, valor.parse().ok()?),
+                _ => d.invoke_campo_texto(i, valor.into()),
+            }
+        }
+        "entrar" => {
+            let (c, k) = x.split_once(' ')?;
+            d.invoke_entrar(c.into(), k.into(), "".into());
+        }
+        "llamada" => d.invoke_llamada(x.into()),
+        "grabar" => d.invoke_grabar(),
+        "enviar" => d.invoke_enviar(x.into()),
+        "escribe" => d.invoke_escribiendo_yo(),
+        "mas" => d.invoke_mas(),
+        "adjunto" | "tema" => {}
+        "oir" => d.invoke_mensaje("archivo".into(), d.get_mensajes().iter().find(|m| m.archivo.contains(x))?.id),
+        "cerrar" => d.set_dialogo(false),
+        "pulsar" => d.invoke_pulsar(x.into()),
+        "fila" => {
+            let f = d.get_lista().iter().find(|f| f.texto == x)?;
+            d.invoke_fila(f.tipo, f.id);
+        }
+        "miembro" => {
+            let f = d.get_miembros().iter().find(|f| f.texto == x)?;
+            d.invoke_fila("miembro".into(), f.id);
+        }
+        "servidor" => d.invoke_servidor(d.get_servidores().iter().find(|s| s.nombre == x).map(|s| s.id).unwrap_or_default()),
+        "mensaje" => {
+            let (que, t) = x.split_once(' ')?;
+            d.invoke_mensaje(que.into(), d.get_mensajes().iter().find(|m| m.texto.starts_with(t))?.id);
+        }
+        "foto" => {
+            let f = w.take_snapshot().ok()?;
+            let mut e = png::Encoder::new(std::fs::File::create(x).ok()?, f.width(), f.height());
+            e.set_color(png::ColorType::Rgba);
+            e.write_header().ok()?.write_image_data(f.as_bytes()).ok()?;
+        }
+        "ver" => {
+            let filas = |m: slint::ModelRc<crate::Fila>| m.iter().map(|f| format!("{}{}{}{}", f.texto, if f.viva { "*" } else { "" }, if f.nuevos > 0 { format!("({})", f.nuevos) } else { String::new() }, if f.detalle.is_empty() { String::new() } else { format!(" — {}", f.detalle) })).collect::<Vec<_>>();
+            let campos: Vec<_> = d.get_campos().iter().map(|c| format!("{}|{}|{}|{}", c.tipo, c.id, c.texto, c.valor)).collect();
+            let mensajes: Vec<_> = d.get_mensajes().iter().map(|m| format!("{}: {}{}{}{}", m.autor, m.texto, if m.archivo.is_empty() { String::new() } else { format!("{{{}|{}x{}}}", m.archivo, m.foto.size().width, m.foto.size().height) }, if m.cita.is_empty() { String::new() } else { format!(" <{}>", m.cita) }, if m.reacciones.is_empty() { String::new() } else { format!(" [{}]", m.reacciones) })).collect();
+            let s: Vec<_> = d.get_servidores().iter().map(|s| format!("{}({})", s.nombre, s.nuevos)).collect();
+            println!("{}", serde_json::json!({"pantalla": d.get_pantalla().as_str(), "aviso": d.get_aviso().as_str(), "error": d.get_error_entrada().as_str(), "lista": filas(d.get_lista()), "miembros": filas(d.get_miembros()),
+                "servidores": s, "titulo": d.get_titulo().as_str(), "pista": d.get_pista().as_str(), "escribiendo": d.get_escribiendo().as_str(), "mensajes": mensajes, "dialogo": d.get_dialogo(), "dialogoTitulo": d.get_dialogo_titulo().as_str(), "campos": campos, "temas": d.get_campos().iter().find(|c| c.id == "tema").map(|c| c.opciones.iter().map(|o| o.to_string()).collect::<Vec<_>>()),
+                "borrador": d.get_borrador().as_str(), "adjuntos": d.get_adjuntos().as_str(), "grabando": d.get_grabando(), "conFondo": d.get_fondo().size().width > 0, "llamada": if d.get_en_llamada() { d.get_llamada_estado().to_string() } else { String::new() }, "entrante": d.get_entrante().as_str(), "puedeLlamar": d.get_puede_llamar(),
+                "videos": d.get_videos().iter().map(|v| format!("{} {}x{}", v.nombre, v.foto.size().width, v.foto.size().height)).collect::<Vec<_>>(), "hablantes": d.get_hablantes().iter().map(|h| format!("{}{}{}{}", h.nombre, if h.unido { "+" } else { "" }, if h.habla { "!" } else { "" }, if h.mudo { "-" } else { "" })).collect::<Vec<_>>(), "sinConexion": d.get_sin_conexion()}));
+            return Some(());
+        }
+        "salir" => drop(slint::quit_event_loop()),
+        _ => return None,
+    }
+    println!("ok");
+    Some(())
+}
+
+pub fn empezar(bus: Bus) {
+    std::thread::spawn(move || {
+        for l in std::io::stdin().lock().lines().map_while(Result::ok) {
+            if let Some(r) = l.strip_prefix("adjunto ") {
+                bus.enviar(Accion::Adjuntos(vec![r.trim().into()]));
+            }
+            if let Some(r) = l.strip_prefix("tema ") {
+                bus.enviar(Accion::Imagen(r.trim().into()));
+            }
+            let _ = bus.ventana.upgrade_in_event_loop(move |v| {
+                if orden(&v, l.trim()).is_none() {
+                    println!("mal {l}");
+                }
+                let _ = std::io::stdout().flush();
+            });
+        }
+        let _ = slint::quit_event_loop();
+    });
+}

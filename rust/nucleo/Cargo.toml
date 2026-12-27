@@ -1,0 +1,15 @@
+[package]
+name = "nucleo"
+version = "4.0.0"
+edition = "2021"
+
+[features]
+prueba = []
+
+[dependencies]
+futures-util = { version = "0.3", default-features = false, features = ["sink"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt", "net", "time", "sync", "macros"] }
+tokio-tungstenite = { version = "0.26", features = ["rustls-tls-webpki-roots"] }

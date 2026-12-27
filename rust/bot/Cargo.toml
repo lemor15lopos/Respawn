@@ -1,0 +1,18 @@
+[package]
+name = "respawn-bot"
+version = "4.0.0"
+edition = "2021"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+moderacion = { path = "../moderacion" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+worker = "0.10"
+
+[profile.release]
+lto = true
+codegen-units = 1
+opt-level = "s"

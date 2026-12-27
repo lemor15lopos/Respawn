@@ -262,3 +262,4 @@ body.con-fondo{background:var(--fondo)}
 .reaccion.mia{background:color-mix(in srgb,var(--acento) 26%,transparent);border-color:var(--acento)}.reaccion.mia b{color:var(--texto)}.reaccion .ico{width:16px;height:16px;color:var(--suave)}
 button.reaccion:has(>.ico){opacity:0;padding:3px 8px}li:is(:hover,:focus-within,.tocado) button.reaccion:has(>.ico){opacity:1}
 .tapado{background:none;color:var(--suave);padding:0;font-weight:400;font-style:italic;text-align:left}
+.es-bot{margin-left:6px;padding:1px 5px;border-radius:5px;background:var(--acento);color:#fff;font-size:10px;font-weight:700;vertical-align:middle}

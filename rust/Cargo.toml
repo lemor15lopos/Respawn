@@ -1,0 +1,12 @@
+[workspace]
+resolver = "2"
+members = ["app", "nucleo", "moderacion", "voz", "movil"]
+default-members = ["app", "nucleo", "moderacion", "voz"]
+exclude = ["bot"]
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 4
+strip = true
+panic = "abort"

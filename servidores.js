@@ -147,6 +147,7 @@ async function ajustes(id,pestana="General"){
   if(d.puede("channels")) pestanas.push("Canales");
   if(d.puede("roles")) pestanas.push("Roles");
   pestanas.push("Miembros");
+  if(d.puede("server")) pestanas.push("Bots");
   if(d.puede("ban")) pestanas.push("Baneados");
   const nodos=[el("div",{className:"pestanas"},...pestanas.map(p=>boton(p,()=>ir(p),p===pestana?"":"sec")))];
 
@@ -191,6 +192,16 @@ async function ajustes(id,pestana="General"){
     for(const r of d.roles){ const b=boton(`● ${r.name} (rango ${r.position})`,()=>editarRol(d,r)); b.style.color=r.color; b.disabled=r.position>=d.rango(d.yo); nodos.push(b); }
   }
   if(pestana==="Miembros") nodos.push(...d.miembros.map(m=>fichaMiembro(d,m.user_id)));
+  if(pestana==="Bots"){
+    const r=await db.from("bots").select("id").eq("server_id",id).order("created_at");
+    if(r.error) nodos.push(el("p",{textContent:"Los bots aún no están activados en esta Respawn."}));
+    else {
+      await cargarPerfiles(r.data.map(b=>b.id),true);
+      nodos.push(el("p",{textContent:"Crea tus propios bots: con órdenes, con IA y con la personalidad que quieras, o prográmalos tú con su token."}),
+        boton("+ Bot",async()=>{ const n=await pedir("Nombre de usuario del bot","",20); if(!n) return ir(); try{ const b=ok(await db.rpc("create_bot",{s:id,username:n})); recientes.delete(id); app.refrescar(); editarBot(d,b); }catch(x){ avisar(x.message); ir(); } },""),
+        ...r.data.map(b=>boton(nombre(perfiles.get(b.id)),()=>editarBot(d,b.id))));
+    }
+  }
   if(pestana==="Baneados"){
     const b=ok(await db.from("bans").select().eq("server_id",id));
     await cargarPerfiles(b.map(x=>x.user_id));
@@ -198,6 +209,15 @@ async function ajustes(id,pestana="General"){
       ok(await db.from("bans").delete().eq("server_id",id).eq("user_id",x.user_id)); ir(); })):[el("p",{textContent:"Nadie está baneado."})]));
   }
   dialogo("Ajustes de "+d.s.name,...nodos);
+}
+async function editarBot(d,id){
+  const b=ok(await db.from("bots").select("ai,persona,commands").eq("id",id).single()); await cargarPerfiles([id],true); const p=perfiles.get(id), volver=()=>ajustes(d.s.id,"Bots");
+  const n=entrada(nombre(p),32), area=(value,max,placeholder)=>el("textarea",{value,maxLength:max,placeholder,rows:4});
+  const ord=area(b.commands,6000,"!hola = ¡Hola, {usuario}!"), per=area(b.persona,1500,"Eres simpático y sabes de música…"), ia=el("input",{type:"checkbox",checked:b.ai});
+  dialogo("Bot @"+p.username,campo("Nombre visible",n),campo("Órdenes, una por línea",ord),el("label",{className:"linea"},ia,"Contestar con IA cuando mencionen a @"+p.username),campo("Personalidad",per),
+    boton("Guardar",async()=>{ try{ ok(await db.rpc("edit_bot",{b:id,name:n.value,ai:ia.checked,persona:per.value,commands:ord.value})); await cargarPerfiles([id],true); app.refrescar(); volver(); }catch(x){ avisar(x.message); } },""),
+    boton("Crear un token nuevo para programarlo",()=>preguntar("Token nuevo","El anterior dejará de valer.","Crear",async()=>{ const t=ok(await db.rpc("bot_token",{b:id})), i=el("input",{value:t,readOnly:true}); dialogo("Token de @"+p.username,i,el("small",{textContent:"Guárdalo ahora: no se vuelve a mostrar. Quien lo tenga puede escribir como tu bot."}),boton("Copiar",async()=>{ try{ await navigator.clipboard.writeText(t); avisar("Token copiado"); }catch{ i.select(); } },"")); })),
+    boton("Borrar bot",()=>confirmar("Se borrará el bot y sus mensajes.",async()=>{ ok(await db.rpc("delete_bot",{b:id})); recientes.delete(d.s.id); app.refrescar(); volver(); })));
 }
 function editarCategoria(d,k){
   const n=entrada(k.name,30), volver=()=>{ app.refrescar(); ajustes(d.s.id,"Canales"); };

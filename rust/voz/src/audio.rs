@@ -1,0 +1,369 @@
+use cpal::{
+    traits::{DeviceTrait, HostTrait, StreamTrait},
+    FromSample, Sample, SampleFormat, SizedSample, Stream, StreamConfig,
+};
+use opus_pure::{Application, OpusEncoder};
+use std::{
+    collections::{HashMap, VecDeque},
+    sync::{
+        atomic::{AtomicBool, AtomicU32, Ordering::Relaxed},
+        mpsc, Arc, Mutex,
+    },
+    time::{Duration, Instant},
+};
+use tokio::sync::broadcast;
+
+pub type Trama = Arc<[u8]>;
+pub const HZ: u32 = 48_000;
+pub const PASO: usize = 480;
+const LLENO: usize = PASO * 6;
+const TOPE: usize = PASO * 25;
+
+#[derive(Default)]
+struct Pista {
+    cola: VecDeque<f32>,
+    suena: bool,
+    nivel: f32,
+}
+#[derive(Default)]
+pub struct Mesa {
+    pub mudo: AtomicBool,
+    pub sordo: AtomicBool,
+    pub sin_micro: AtomicBool,
+    fin: AtomicBool,
+    nivel: AtomicU32,
+    pistas: Mutex<HashMap<String, Pista>>,
+    volumen: Mutex<HashMap<String, f32>>,
+    eco: Mutex<VecDeque<f32>>,
+}
+
+fn pico(x: &[f32]) -> f32 {
+    x.iter().fold(0.0, |a, b| a.max(b.abs()))
+}
+impl Mesa {
+    /// `pista` es «sesión/medio».
+    pub fn meter(&self, pista: &str, x: &[f32]) {
+        let mut p = self.pistas.lock().unwrap();
+        let p = p.entry(pista.into()).or_default();
+        p.nivel = pico(x).max(p.nivel * 0.8);
+        p.cola.extend(x);
+        if p.cola.len() > TOPE {
+            p.cola.drain(..p.cola.len() - LLENO);
+        }
+    }
+    pub fn quitar(&self, ses: &str) {
+        self.pistas.lock().unwrap().retain(|k, _| k.split('/').next() != Some(ses));
+    }
+    pub fn volumen(&self, ses: &str, v: f32) {
+        self.volumen.lock().unwrap().insert(ses.into(), v.clamp(0.0, 2.0));
+    }
+    /// Nivel propio (clave vacía) y de cada sesión.
+    pub fn niveles(&self) -> HashMap<String, f32> {
+        let mut n = HashMap::from([(String::new(), f32::from_bits(self.nivel.load(Relaxed)))]);
+        for (k, p) in self.pistas.lock().unwrap().iter_mut() {
+            let v = n.entry(k.split('/').next().unwrap_or_default().into()).or_insert(0.0);
+            *v = v.max(p.nivel);
+            p.nivel *= 0.7;
+        }
+        n
+    }
+    fn mezclar(&self, sale: &mut [f32]) {
+        sale.fill(0.0);
+        let volumen = self.volumen.lock().unwrap();
+        for (k, p) in self.pistas.lock().unwrap().iter_mut() {
+            p.suena = if p.suena { !p.cola.is_empty() } else { p.cola.len() >= LLENO };
+            if !p.suena {
+                continue;
+            }
+            let v = volumen.get(k.split('/').next().unwrap_or_default()).copied().unwrap_or(1.0);
+            let n = p.cola.len().min(sale.len());
+            for (s, x) in sale.iter_mut().zip(p.cola.drain(..n)) {
+                *s += x * v;
+            }
+        }
+        let calla = self.sordo.load(Relaxed);
+        sale.iter_mut().for_each(|s| *s = if calla { 0.0 } else { s.clamp(-1.0, 1.0) });
+    }
+}
+
+struct Cambio {
+    paso: f64,
+    pos: f64,
+    antes: f32,
+}
+impl Cambio {
+    fn new(de: u32, a: u32) -> Self {
+        Self { paso: de as f64 / a as f64, pos: 0.0, antes: 0.0 }
+    }
+    fn pasar(&mut self, x: f32, mut sale: impl FnMut(f32)) {
+        while self.pos < 1.0 {
+            sale(self.antes + (x - self.antes) * self.pos as f32);
+            self.pos += self.paso;
+        }
+        self.pos -= 1.0;
+        self.antes = x;
+    }
+}
+
+fn entrada<T: SizedSample>(d: &cpal::Device, c: StreamConfig, tx: mpsc::Sender<Vec<f32>>) -> Result<Stream, cpal::Error>
+where
+    f32: FromSample<T>,
+{
+    let n = c.channels as usize;
+    let mut r = Cambio::new(c.sample_rate, HZ);
+    d.build_input_stream(
+        c,
+        move |x: &[T], _: &_| {
+            let mut v = Vec::with_capacity(x.len());
+            for t in x.chunks_exact(n) {
+                let m = t.iter().map(|s| f32::from_sample(*s)).sum::<f32>() / n as f32;
+                r.pasar(m, |y| v.push(y));
+            }
+            let _ = tx.send(v);
+        },
+        |e| eprintln!("micrófono: {e}"),
+        None,
+    )
+}
+fn salida<T: SizedSample + FromSample<f32>>(d: &cpal::Device, c: StreamConfig, mesa: Arc<Mesa>) -> Result<Stream, cpal::Error> {
+    let n = c.channels as usize;
+    let mut r = Cambio::new(HZ, c.sample_rate);
+    let mut hecho: VecDeque<f32> = VecDeque::new();
+    let mut b = [0.0; PASO];
+    d.build_output_stream(
+        c,
+        move |x: &mut [T], _: &_| {
+            while hecho.len() < x.len() / n {
+                mesa.mezclar(&mut b);
+                {
+                    let mut eco = mesa.eco.lock().unwrap();
+                    eco.extend(b);
+                    let sobra = eco.len().saturating_sub(HZ as usize / 2);
+                    eco.drain(..sobra);
+                }
+                b.iter().for_each(|s| r.pasar(*s, |y| hecho.push_back(y)));
+            }
+            for (t, s) in x.chunks_exact_mut(n).zip(hecho.drain(..)) {
+                t.fill(T::from_sample(s));
+            }
+        },
+        |e| eprintln!("altavoz: {e}"),
+        None,
+    )
+}
+macro_rules! segun {
+    ($f:expr, $g:ident, $($a:expr),*) => {
+        match $f {
+            SampleFormat::I16 => $g::<i16>($($a),*),
+            SampleFormat::I32 => $g::<i32>($($a),*),
+            _ => $g::<f32>($($a),*),
+        }
+    };
+}
+
+/// Quita el eco y el ruido de tramas de 10 ms.
+pub struct Limpieza {
+    eco: Option<aec3::pipelines::linear::LinearPipeline>,
+    ruido: Box<nnnoiseless::DenoiseState<'static>>,
+}
+impl Default for Limpieza {
+    fn default() -> Self {
+        let f = aec3::nodes::audio::AudioFormat::ten_ms(HZ, 1);
+        Self { eco: aec3::pipelines::linear::builder(f, f).build().ok(), ruido: nnnoiseless::DenoiseState::new() }
+    }
+}
+impl Limpieza {
+    pub fn suena(&mut self, x: &[f32]) {
+        if let Some(e) = &mut self.eco {
+            let _ = e.handle_render_frame(x);
+        }
+    }
+    pub fn pasar(&mut self, x: &mut [f32]) {
+        if let Some(e) = &mut self.eco {
+            let mut y = vec![0.0; x.len()];
+            if matches!(e.process_capture_frame(x, &mut y), Ok(true)) {
+                x.copy_from_slice(&y);
+            }
+        }
+        let y: Vec<f32> = x.iter().map(|s| s * 32767.0).collect();
+        self.ruido.process_frame(x, &y);
+        x.iter_mut().for_each(|s| *s = (*s / 32767.0).clamp(-1.0, 1.0));
+    }
+}
+
+struct Codificador {
+    opus: OpusEncoder,
+    junta: Vec<f32>,
+    sale: broadcast::Sender<Trama>,
+}
+impl Codificador {
+    fn new(sale: broadcast::Sender<Trama>) -> Option<Self> {
+        let mut opus = OpusEncoder::new(HZ as i32, 1, Application::Voip).ok()?;
+        opus.bitrate_bps = 40_000;
+        Some(Self { opus, junta: vec![], sale })
+    }
+    fn pasar(&mut self, mesa: &Mesa, x: &[f32]) {
+        let mudo = mesa.mudo.load(Relaxed);
+        let antes = f32::from_bits(mesa.nivel.load(Relaxed));
+        mesa.nivel.store(if mudo { 0.0 } else { pico(x).max(antes * 0.85) }.to_bits(), Relaxed);
+        self.junta.extend(x.iter().map(|s| if mudo { 0.0 } else { *s }));
+        if self.junta.len() >= PASO * 2 {
+            let mut b = [0u8; 1275];
+            if let Ok(n) = self.opus.encode(&self.junta, PASO * 2, &mut b) {
+                let _ = self.sale.send(b[..n].into());
+            }
+            self.junta.clear();
+        }
+    }
+}
+
+fn abrir_salida(mesa: &Arc<Mesa>) -> Option<Stream> {
+    let d = cpal::default_host().default_output_device()?;
+    let c = d.default_output_config().ok()?;
+    let s = segun!(c.sample_format(), salida, &d, c.config(), mesa.clone()).ok()?;
+    s.play().ok()?;
+    Some(s)
+}
+fn abrir_entrada(tx: mpsc::Sender<Vec<f32>>) -> Option<Stream> {
+    let d = cpal::default_host().default_input_device()?;
+    let c = d.default_input_config().ok()?;
+    let s = segun!(c.sample_format(), entrada, &d, c.config(), tx).ok()?;
+    s.play().ok()?;
+    Some(s)
+}
+
+/// Abre el micrófono (en las pruebas, un tono fingido). Se cierra al soltar lo devuelto.
+pub fn escuchar(tx: mpsc::Sender<Vec<f32>>) -> Option<Option<Stream>> {
+    if !cfg!(feature = "prueba") {
+        return abrir_entrada(tx).map(Some);
+    }
+    std::thread::spawn(move || {
+        let mut n = 0u32;
+        while tx.send((0..PASO as u32).map(|i| ((n + i) as f32 * 440.0 * std::f32::consts::TAU / HZ as f32).sin() * 0.3).collect()).is_ok() {
+            n += PASO as u32;
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    });
+    Some(None)
+}
+
+fn real(mesa: Arc<Mesa>, mut cod: Codificador) {
+    let (tx, rx) = mpsc::channel();
+    let _s = abrir_salida(&mesa);
+    let e = abrir_entrada(tx);
+    mesa.sin_micro.store(e.is_none(), Relaxed);
+    let mut limpia = Limpieza::default();
+    let mut junta: Vec<f32> = vec![];
+    while !mesa.fin.load(Relaxed) {
+        match rx.recv_timeout(Duration::from_millis(100)) {
+            Ok(x) => junta.extend(x),
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(_) => {
+                std::thread::sleep(Duration::from_millis(100));
+                continue;
+            }
+        }
+        let mut i = 0;
+        while junta.len() - i >= PASO {
+            loop {
+                let r: Vec<f32> = {
+                    let mut eco = mesa.eco.lock().unwrap();
+                    if eco.len() < PASO {
+                        break;
+                    }
+                    eco.drain(..PASO).collect()
+                };
+                limpia.suena(&r);
+            }
+            limpia.pasar(&mut junta[i..i + PASO]);
+            cod.pasar(&mesa, &junta[i..i + PASO]);
+            i += PASO;
+        }
+        junta.drain(..i);
+    }
+}
+fn fingido(mesa: Arc<Mesa>, mut cod: Codificador) {
+    let (mut n, empieza) = (0u64, Instant::now());
+    let mut b = [0.0; PASO];
+    while !mesa.fin.load(Relaxed) {
+        mesa.mezclar(&mut b);
+        let x: Vec<f32> = (0..PASO as u64).map(|i| ((n * PASO as u64 + i) as f32 * 440.0 * std::f32::consts::TAU / HZ as f32).sin() * 0.3).collect();
+        cod.pasar(&mesa, &x);
+        n += 1;
+        std::thread::sleep((empieza + Duration::from_millis(10 * n)).saturating_duration_since(Instant::now()));
+    }
+}
+
+pub struct Audio {
+    pub mesa: Arc<Mesa>,
+    pub tramas: broadcast::Sender<Trama>,
+}
+impl Audio {
+    pub fn abrir() -> Self {
+        let mesa = Arc::new(Mesa::default());
+        let (tramas, _) = broadcast::channel(16);
+        if let Some(c) = Codificador::new(tramas.clone()) {
+            let m = mesa.clone();
+            std::thread::spawn(move || if cfg!(feature = "prueba") { fingido(m, c) } else { real(m, c) });
+        }
+        Self { mesa, tramas }
+    }
+}
+impl Drop for Audio {
+    fn drop(&mut self) {
+        self.mesa.fin.store(true, Relaxed);
+    }
+}
+
+#[cfg(test)]
+mod pruebas {
+    use super::*;
+
+    #[test]
+    fn quita_el_eco() {
+        let mut l = Limpieza::default();
+        let mut azar = 7u32;
+        let mut ruido = || {
+            azar = azar.wrapping_mul(1664525).wrapping_add(1013904223);
+            (azar >> 16) as f32 / 65536.0 - 0.5
+        };
+        let (mut antes, mut despues) = (0.0, 0.0);
+        for t in 0..600 {
+            let x: Vec<f32> = (0..PASO).map(|_| ruido() * 0.4).collect();
+            l.suena(&x);
+            let mut y: Vec<f32> = x.iter().map(|s| s * 0.5).collect();
+            if t > 400 {
+                antes += y.iter().map(|s| s * s).sum::<f32>();
+            }
+            l.pasar(&mut y);
+            if t > 400 {
+                despues += y.iter().map(|s| s * s).sum::<f32>();
+            }
+        }
+        assert!(despues < antes / 100.0, "{antes} -> {despues}");
+    }
+    #[test]
+    fn cambia_la_frecuencia() {
+        let mut c = Cambio::new(44_100, HZ);
+        let mut n = 0;
+        (0..44_100).for_each(|_| c.pasar(0.0, |_| n += 1));
+        assert!((47_990..=48_010).contains(&n), "{n}");
+    }
+    #[test]
+    fn mezcla() {
+        let m = Mesa::default();
+        let mut b = [0.0; PASO];
+        m.meter("a/0", &[0.4; PASO]);
+        m.mezclar(&mut b);
+        assert_eq!(b[0], 0.0);
+        m.meter("a/0", &[0.4; LLENO]);
+        m.meter("b/0", &[0.2; LLENO]);
+        m.volumen("b", 0.5);
+        m.mezclar(&mut b);
+        assert!((b[0] - 0.5).abs() < 1e-6);
+        m.quitar("a");
+        m.sordo.store(true, Relaxed);
+        m.mezclar(&mut b);
+        assert_eq!(b[0], 0.0);
+    }
+}

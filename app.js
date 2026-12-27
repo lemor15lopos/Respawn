@@ -765,7 +765,7 @@ function pintarMensaje(m){
   mensajes.set(m.id,m);
   if(viejo?.querySelector(".edicion") && document.activeElement===viejo.querySelector("textarea")) return; // no pisar lo que se está editando
   const {a,texto}=partir(m.content), hora=f.toLocaleTimeString("es",{hour:"2-digit",minute:"2-digit"});
-  const quien=el("button",{type:"button",className:"quien",textContent:nombre(p),onclick:()=>verPerfil(m.user_id)}); quien.style.color=srv.color(m.user_id)||p?.color;
+  const quien=el("button",{type:"button",className:"quien",textContent:nombre(p),onclick:()=>verPerfil(m.user_id)}); quien.style.color=srv.color(m.user_id)||p?.color; if(p?.is_bot) quien.append(el("span",{className:"es-bot",textContent:"BOT"}));
   const cabeza=el("div",{className:"cabeza"},quien,el("time",{dateTime:m.created_at,textContent:hora,title:f.toLocaleString("es")}));
   const acciones=[];
   if(!$("#texto").disabled) acciones.push(botonIcono("responder","Responder",()=>responder(m)));

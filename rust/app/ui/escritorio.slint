@@ -1,0 +1,13 @@
+export * from "app.slint";
+
+export component Bandeja inherits SystemTrayIcon {
+    callback abrir();
+    callback salir();
+    icon: @image-url("icono.png");
+    tooltip: "Respawn";
+    clicked => { root.abrir(); }
+    Menu {
+        MenuItem { title: "Abrir Respawn"; activated => { root.abrir(); } }
+        MenuItem { title: "Salir"; activated => { root.salir(); } }
+    }
+}
