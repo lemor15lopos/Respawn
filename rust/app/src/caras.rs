@@ -71,7 +71,11 @@ fn otra(v: &Ventana) {
 pub fn traer_cara(api: Arc<Api>, bus: Bus, k: Medida) {
     tokio::spawn(async move {
         let Ok(_t) = TURNOS.acquire().await else { return };
-        let datos = if k.0 == crate::datos::CARA_BOT { Ok(include_bytes!("../ui/bot.png").to_vec()) } else { api.publico("perfiles", &k.0, 6 << 20).await };
+        let datos = match k.0.as_str() {
+            crate::datos::CARA_BOT => Ok(include_bytes!("../ui/bot.png").to_vec()),
+            crate::datos::PORTADA_BOT => Ok(include_bytes!("../ui/bot-portada.png").to_vec()),
+            r => api.publico("perfiles", r, 6 << 20).await,
+        };
         let f = match datos {
             Ok(b) => {
                 let (w, h, r) = (k.1, k.2, k.3);

@@ -125,6 +125,7 @@ impl Api {
     }
 
     async fn pedir(&self, m: Method, ruta: &str, q: &[(&str, &str)], cuerpo: Option<Value>) -> Res<Response> {
+        let unica = m == Method::POST;
         let mut r = self
             .http
             .request(m, format!("{}/rest/v1/{ruta}", url()))
@@ -134,6 +135,13 @@ impl Api {
             .bearer_auth(self.token().await?);
         if let Some(c) = cuerpo {
             r = r.json(&c);
+        }
+        for espera in [200, 800] {
+            let Some(otra) = r.try_clone() else { break };
+            match otra.send().await {
+                Err(e) if !e.is_timeout() && (!unica || e.is_connect()) => tokio::time::sleep(Duration::from_millis(espera)).await,
+                x => return leer(x?).await,
+            }
         }
         leer(r.send().await?).await
     }

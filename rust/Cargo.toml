@@ -1,7 +1,7 @@
 [workspace]
 resolver = "2"
-members = ["app", "nucleo", "moderacion", "voz", "movil"]
-default-members = ["app", "nucleo", "moderacion", "voz"]
+members = ["app", "nucleo", "moderacion", "voz", "movil", "limpia"]
+default-members = ["app", "nucleo", "moderacion", "voz", "limpia"]
 exclude = ["bot"]
 
 [profile.release]

@@ -19,6 +19,9 @@ impl Perfil {
     pub fn cara(&self) -> &str {
         self.avatar_path.as_deref().unwrap_or(if self.id == BOT { CARA_BOT } else { "" })
     }
+    pub fn portada(&self) -> &str {
+        self.banner_path.as_deref().unwrap_or(if self.id == BOT { PORTADA_BOT } else { "" })
+    }
     pub fn nombre(&self) -> &str {
         if self.display_name.is_empty() { &self.username } else { &self.display_name }
     }
@@ -178,6 +181,7 @@ pub struct Boton {
     pub c: String,
     pub off: bool,
 }
+pub const PORTADA_BOT: &str = "interno/portada.png";
 pub const CARA_BOT: &str = "interno/bot.png";
 pub const BOT: &str = "b0700000-0000-4000-8000-000000000000";
 impl Mensaje {
@@ -207,10 +211,22 @@ pub struct Guardado {
     pub sonido: Sonido,
     pub micro: String,
     pub altavoz: String,
+    pub limpieza: String,
     pub plegadas: std::collections::HashSet<String>,
     pub calidad: String,
     pub nitidez: bool,
 }
+impl Guardado {
+    pub fn usar_voz(&self) {
+        voz::elegir(&self.micro, &self.altavoz);
+        voz::limpiar(match self.limpieza.as_str() {
+            "nada" => 0,
+            "voz" => 2,
+            _ => 1,
+        });
+    }
+}
+pub const LIMPIEZA: [(&str, &str); 3] = [("ruido", "Quitar el ruido"), ("voz", "Aislamiento de voz"), ("nada", "No quitar nada")];
 #[derive(Serialize, Deserialize)]
 pub struct Sonido {
     pub estilo: String,

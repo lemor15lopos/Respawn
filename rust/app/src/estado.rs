@@ -226,7 +226,7 @@ impl App {
         let yo: Vec<Perfil> = self.api.leer("profiles", &[("id", &format!("eq.{id}"))]).await?;
         let yo = yo.into_iter().next().ok_or_else(|| Fallo("Tu cuenta ya no existe".into()))?;
         self.guardado = std::fs::read(sistema::carpeta().join(format!("{id}.json"))).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-        voz::elegir(&self.guardado.micro, &self.guardado.altavoz);
+        self.guardado.usar_voz();
         self.perfiles.insert(id.clone(), yo.clone());
         self.indice().await?;
         self.amigos().await?;
@@ -584,7 +584,7 @@ impl App {
         });
         let mut amigos: Vec<Amigo> = self.amistades.iter().filter(|a| a.accepted).filter_map(|a| self.perfiles.get(a.otro(&self.yo.id))).map(|p| {
             let e = self.linea.get(&p.id).map_or("no", |e| e);
-            Amigo { id: p.id.as_str().into(), nombre: p.nombre().into(), letra: letra(p.nombre()).into(), color: color(&p.color), cara: p.cara().into(), marco: p.frame.as_str().into(), portada: p.banner_path.as_deref().unwrap_or("").into(), tinte: color(&p.banner_color), estado: e.into(),
+            Amigo { id: p.id.as_str().into(), nombre: p.nombre().into(), letra: letra(p.nombre()).into(), color: color(&p.color), cara: p.cara().into(), marco: p.frame.as_str().into(), portada: p.portada().into(), tinte: color(&p.banner_color), estado: e.into(),
                 detalle: ESTADOS.iter().find(|x| x.0 == e).map_or("Desconectado", |x| x.1).into() }
         }).collect();
         amigos.sort_by_key(|a| (a.estado == "no", a.nombre.to_lowercase()));
@@ -996,7 +996,7 @@ impl App {
         self.dialogo("Rango", vec![], 0, l);
     }
     fn retrato(&self, p: &Perfil, id: &str) -> C {
-        C("cara".into(), id.into(), letra(p.nombre()), p.cara().into(), false, vec![p.banner_path.clone().unwrap_or_default(), p.banner_color.clone(), p.color.clone(), p.frame.clone(), if id.is_empty() { self.linea.get(&p.id).map_or("no", |e| e).into() } else { String::new() }], 0)
+        C("cara".into(), id.into(), letra(p.nombre()), p.cara().into(), false, vec![p.portada().into(), p.banner_color.clone(), p.color.clone(), p.frame.clone(), if id.is_empty() { self.linea.get(&p.id).map_or("no", |e| e).into() } else { String::new() }], 0)
     }
     async fn ver_ficha(&mut self, u: &str) -> Res<()> {
         if !self.perfiles.is_empty() {
@@ -1415,8 +1415,9 @@ impl App {
                 let (m, a) = self.aparatos.clone();
                 let de = |l: &[(String, String)], k: &str| valor(v, k).parse::<usize>().ok().and_then(|i| l.get(i)).map_or(String::new(), |x| x.0.clone());
                 let (micro, altavoz) = (de(&m, "micro"), de(&a, "altavoz"));
-                voz::elegir(&micro, &altavoz);
                 (self.guardado.micro, self.guardado.altavoz) = (micro, altavoz);
+                self.guardado.limpieza = LIMPIEZA[valor(v, "limpieza").parse::<usize>().unwrap_or(0).min(2)].0.into();
+                self.guardado.usar_voz();
                 self.guardar();
                 if orden == "voz-guardar" {
                     self.cerrar_dialogo();
@@ -1694,6 +1695,8 @@ impl App {
         self.aparatos = (sistema().into_iter().chain(m).collect(), sistema().into_iter().chain(a).collect());
         let l = |id: &str, t: &str, l: &[(String, String)], v: &str| C("lista".into(), id.into(), t.into(), String::new(), false, l.iter().map(|x| x.1.clone()).collect(), l.iter().position(|x| x.0 == v).unwrap_or(0) as i32);
         self.dialogo("Micrófono y auriculares", vec![], 0, vec![l("micro", "Micrófono", &self.aparatos.0, &self.guardado.micro), l("altavoz", "Auriculares o altavoces", &self.aparatos.1, &self.guardado.altavoz),
+            l("limpieza", "Ruido de fondo", &LIMPIEZA.map(|x| (x.0.into(), x.1.into())), &self.guardado.limpieza),
+            c("nota", "", "«Aislamiento de voz» deja pasar solo tu voz: calla la tele y a la gente que hable más lejos que tú. Funciona mejor con el micrófono cerca de la boca."),
             c("nota", "", "Se cambian al momento, también en mitad de una llamada."), c("flojo", "voz-probar", "Probar: graba 3 segundos y los escuchas"), c("boton", "voz-guardar", "Guardar")]);
         Ok(())
     }

@@ -24,7 +24,8 @@ class App {
   async hasta(t, f, ms = 5000) {
     const fin = Date.now() + ms; let v;
     do { v = await this.ver(); if (f(v)) { ver(t, true); return v; } await espera(80); } while (Date.now() < fin);
-    ver(t, false, { aviso: v.aviso, error: v.error, pantalla: v.pantalla, lista: v.lista, mensajes: v.mensajes.slice(-4), dialogo: v.dialogo && v.dialogoTitulo, pista: v.pista });
+    const tope = Date.now() + 12000; let tarde = null; while (Date.now() < tope && !tarde) { await espera(200); if (f(await this.ver())) tarde = ((Date.now() - fin + ms) / 1000).toFixed(1) + " s"; }
+    ver(t, false, { tarde: tarde || "NUNCA", aviso: v.aviso, error: v.error, pantalla: v.pantalla, lista: v.lista, mensajes: v.mensajes.slice(-4), dialogo: v.dialogo && v.dialogoTitulo, pista: v.pista });
     return v;
   }
   foto(n) { return this.di("foto " + path.join(SALIDA, n + ".png")); }

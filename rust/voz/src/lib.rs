@@ -6,7 +6,7 @@ pub mod sonidos;
 mod video;
 
 use audio::{Audio, Mesa, Trama};
-pub use audio::{aparatos, elegir};
+pub use audio::{aparatos, elegir, limpiar};
 pub use video::{captura, Calidad, Cuadro, Pintor, Que};
 use video::{Emisor, Receptor, TramaV};
 use opus_pure::{OpusDecoder, MAX_PACKET_SAMPLES};

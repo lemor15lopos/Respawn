@@ -1648,6 +1648,17 @@ grant execute on function public.bot_run(uuid,text), public.bot_press(bigint,tex
 commit;
 do $$ begin create extension if not exists pg_net; exception when others then raise notice 'Activa pg_net en Database > Extensions'; end $$;
 do $$ begin create extension if not exists pg_cron; exception when others then raise notice 'Activa pg_cron en Database > Extensions'; end $$;
+-- Cifras para la página de presentación: solo totales, nunca quién. «Activas» = con la sesión renovada en la última hora
+create or replace function public.site_stats() returns json language plpgsql security definer stable set search_path='' as $$
+declare a int := 0;
+begin
+  begin select count(distinct user_id) into a from auth.sessions where coalesce(refreshed_at at time zone 'utc',created_at)>now()-interval '65 minutes';
+  exception when others then a := 0; end;
+  return json_build_object('personas',(select count(*) from public.profiles where not is_bot),'activas',a,'mensajes',(select count(*) from public.messages));
+end $$;
+revoke execute on function public.site_stats() from public;
+grant execute on function public.site_stats() to anon, authenticated;
+
 do $$ begin
   perform cron.schedule('respawn','15 seconds','select public.bot_tick()');
   perform cron.schedule('respawn-limpieza','0 4 * * *','delete from cron.job_run_details where start_time<now()-interval ''1 day''');

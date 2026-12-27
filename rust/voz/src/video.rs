@@ -6,7 +6,7 @@ use openh264::{
 use std::{
     sync::{
         atomic::{AtomicBool, AtomicU32, Ordering::Relaxed},
-        mpsc::{sync_channel, SyncSender, TrySendError},
+        mpsc::{channel, sync_channel, Receiver, Sender, SyncSender, TrySendError},
         Arc, Mutex,
     },
     time::{Duration, Instant},
@@ -42,13 +42,13 @@ pub struct Emisor {
     pub quiere: watch::Sender<[bool; 2]>,
     pub clave: [AtomicBool; 2],
     /// Anchura a la que se ven las imágenes, para no preparar más píxeles de los necesarios.
-    pub anchura: AtomicU32,
+    pub anchura: Arc<AtomicU32>,
     pub pintor: Pintor,
     pub calidad: Mutex<Calidad>,
 }
 impl Emisor {
     pub fn new(pintor: Pintor) -> Arc<Self> {
-        Arc::new(Self { tramas: broadcast::channel(64).0, quiere: watch::channel([false; 2]).0, clave: Default::default(), anchura: AtomicU32::new(960), pintor, calidad: Mutex::new(Calidad { ancho: 1920, alto: 1080, fps: 30, bits: 5_000_000, fluida: true }) })
+        Arc::new(Self { tramas: broadcast::channel(64).0, quiere: watch::channel([false; 2]).0, clave: Default::default(), anchura: Arc::new(AtomicU32::new(960)), pintor, calidad: Mutex::new(Calidad { ancho: 1920, alto: 1080, fps: 30, bits: 5_000_000, fluida: true }) })
     }
     pub fn activo(&self, q: Que) -> bool {
         self.quiere.borrow()[q as usize]
@@ -88,6 +88,7 @@ fn emitir(e: &Emisor, q: Que, cal: Calidad, flujo: &str, mut fuente: Fuente, mut
     let (inicio, paso) = (Instant::now(), Duration::from_micros(1_000_000 / fps as u64));
     let mut toca = inicio;
     let mut vista = inicio - Duration::from_secs(1);
+    let (libres, muestra) = mirador(e, flujo);
     while e.activo(q) {
         if yuv.dimensions() != tam {
             yuv = YUVBuffer::new(tam.0, tam.1);
@@ -102,9 +103,13 @@ fn emitir(e: &Emisor, q: Que, cal: Calidad, flujo: &str, mut fuente: Fuente, mut
                 let _ = e.tramas.send((q, v.into(), inicio.elapsed().as_micros() as u64 * 9 / 100));
             }
         }
-        if q == Que::Cam || vista.elapsed() > Duration::from_millis(200) {
-            vista = Instant::now();
-            (e.pintor)("", flujo, reducir(&yuv, if q == Que::Cam { 480 } else { 960 }));
+        if q == Que::Cam {
+            (e.pintor)("", flujo, reducir(&yuv, 480));
+        } else if vista.elapsed() > Duration::from_millis(30) {
+            if let Ok(libre) = libres.try_recv() {
+                vista = Instant::now();
+                let _ = muestra.send(std::mem::replace(&mut yuv, libre));
+            }
         }
         toca = (toca + paso).max(Instant::now());
         std::thread::sleep(toca.saturating_duration_since(Instant::now()));
@@ -121,6 +126,22 @@ fn emitir(e: &Emisor, q: Que, cal: Calidad, flujo: &str, mut fuente: Fuente, mut
         };
     }
     Some(())
+}
+
+/// Pinta la pantalla propia en otro hilo, para no frenar lo que se envía. Los búferes van y vuelven sin copiarse.
+fn mirador(e: &Emisor, flujo: &str) -> (Receiver<YUVBuffer>, Sender<YUVBuffer>) {
+    let ((devuelve, libres), (muestra, rx)) = (channel(), channel::<YUVBuffer>());
+    let _ = devuelve.send(YUVBuffer::new(2, 2));
+    let (pintor, ancho, flujo) = (e.pintor.clone(), e.anchura.clone(), flujo.to_string());
+    std::thread::spawn(move || {
+        for y in rx {
+            pintor("", &flujo, reducir(&y, ancho.load(Relaxed)));
+            if devuelve.send(y).is_err() {
+                break;
+            }
+        }
+    });
+    (libres, muestra)
 }
 
 /// Pasa la imagen a RGBA ya al tamaño en que se va a ver.

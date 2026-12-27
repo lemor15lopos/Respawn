@@ -14,8 +14,15 @@ const guardado = {
 for(const [id,ic] of Object.entries({menu:"menu",llamar:"telefono",buscar:"buscar",silenciar:"campana","ver-fijados":"fijar","ver-miembros":"amigos",adjuntar:"clip",captura:"pantalla",voz:"micro",cara:"cara",mandar:"enviar"})){
   const b=document.getElementById(id); b.append(icono(ic)); b.setAttribute("aria-label",b.title);
 }
+const noIguales = () => { const mal=!$("#campo-repite").hidden && $("#repite").value!==$("#clave").value; $("#iguales").textContent=mal&&$("#repite").value?"Todavía no coinciden":""; return mal; };
+$("#clave").oninput=$("#repite").oninput=noIguales;
+document.querySelectorAll("#login [data-ic]").forEach(x=>x.prepend(icono(x.dataset.ic)));
+document.querySelectorAll("#login .secreto").forEach(x=>{
+  const i=x.firstChild, b=el("button",{type:"button",className:"plano",title:"Ver la contraseña",onclick:()=>{ const ver=i.type==="password"; i.type=ver?"text":"password"; b.title=ver?"Ocultar la contraseña":"Ver la contraseña"; b.replaceChildren(icono(ver?"ojo-no":"ojo")); }},icono("ojo")); x.append(b);
+});
 function modoLogin(crear){
-  $("#campo-usuario").hidden=!crear; $("#usuario").required=crear; $("#acceder").textContent=crear?"Crear cuenta":"Entrar";
+  $("#saludo").textContent=crear?"Crea tu cuenta":"¡Hola otra vez!"; $("#lema").textContent=crear?"Es gratis y se tarda un minuto":"Entra para seguir donde lo dejaste";
+  $("#campo-usuario").hidden=!crear; $("#usuario").required=crear; $("#campo-repite").hidden=!crear; $("#repite").required=crear; $("#repite").value=""; noIguales(); $("#acceder").textContent=crear?"Crear cuenta":"Entrar";
   $("#modo-entrar").className=crear?"sec":""; $("#modo-crear").className=crear?"":"sec";
   $("#clave").autocomplete=crear?"new-password":"current-password"; $("#aviso").textContent="";
 }
@@ -89,7 +96,7 @@ function avatar(p,conEstado){
 }
 function portada(p){
   const d=el("div",{className:"portada"}); d.style.backgroundColor=p.banner_color; d.style.setProperty("--tono",p.color);
-  if(p.banner_path) d.style.backgroundImage=`url("${publica(p.banner_path)}")`;
+  if(p.banner_path) d.style.backgroundImage=`url("${publica(p.banner_path)}")`; else if(p.id===BOT) d.style.backgroundImage='url("bot-portada.png")';
   return d;
 }
 async function cargarPerfiles(ids,refrescar){
@@ -222,6 +229,7 @@ $("#login").onsubmit = async e=>{
     let r;
     if(!$("#campo-usuario").hidden){
       const username=$("#usuario").value.trim().toLowerCase();
+      if(noIguales()) return decir("Las dos contraseñas no son iguales");
       if(TODOS.test(username)) return decir("Ese nombre está reservado");
       if(!/^[a-z0-9_]{3,20}$/.test(username)) return decir("Usuario: de 3 a 20 letras sin acentos, números o _");
       r = await db.auth.signUp({email,password,options:{data:{username}}});
@@ -1008,7 +1016,7 @@ $("#voz").onclick=async()=>{
   if(grabadora) return grabadora.stop();
   let flujo;
   try{
-    flujo=await navigator.mediaDevices.getUserMedia({audio:true}); const trozos=[], b=$("#voz"), inicio=Date.now();
+    flujo=await tel.pedirMicro(); const trozos=[], b=$("#voz"), inicio=Date.now();
     const contar=()=>{ const s=Math.floor((Date.now()-inicio)/1000); b.dataset.tiempo=`${Math.floor(s/60)}:${String(s%60).padStart(2,"0")}`; };
     grabadora=new MediaRecorder(flujo);
     grabadora.ondataavailable=e=>trozos.push(e.data);

@@ -37,11 +37,14 @@ Section
   listo:
   Rename "$INSTDIR\Respawn.nuevo.exe" "$INSTDIR\Respawn.exe"
   WriteUninstaller "$INSTDIR\Desinstalar.exe"
-  CreateShortcut "$SMPROGRAMS\Respawn.lnk" "$INSTDIR\Respawn.exe"
-  CreateShortcut "$DESKTOP\Respawn.lnk" "$INSTDIR\Respawn.exe"
+  ; Archivo aparte y aviso a Windows: si no, sigue enseñando el icono que tenía guardado
+  File "/oname=icono-2.ico" "..\app\icono.ico"
+  CreateShortcut "$SMPROGRAMS\Respawn.lnk" "$INSTDIR\Respawn.exe" "" "$INSTDIR\icono-2.ico"
+  CreateShortcut "$DESKTOP\Respawn.lnk" "$INSTDIR\Respawn.exe" "" "$INSTDIR\icono-2.ico"
+  System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
   WriteRegStr HKCU "${CLAVE}" "DisplayName" "Respawn"
-  WriteRegStr HKCU "${CLAVE}" "DisplayVersion" "4.3.0"
-  WriteRegStr HKCU "${CLAVE}" "DisplayIcon" "$INSTDIR\Respawn.exe"
+  WriteRegStr HKCU "${CLAVE}" "DisplayVersion" "4.3.1"
+  WriteRegStr HKCU "${CLAVE}" "DisplayIcon" "$INSTDIR\icono-2.ico"
   WriteRegStr HKCU "${CLAVE}" "UninstallString" '"$INSTDIR\Desinstalar.exe"'
   WriteRegDWORD HKCU "${CLAVE}" "NoModify" 1
   WriteRegDWORD HKCU "${CLAVE}" "NoRepair" 1
@@ -59,6 +62,7 @@ Section Uninstall
     MessageBox MB_OK "Respawn está abierto. Ciérralo desde su icono junto al reloj > Salir y vuelve a intentarlo." /SD IDOK
     Abort
   Delete "$INSTDIR\Desinstalar.exe"
+  Delete "$INSTDIR\icono-2.ico"
   RMDir "$INSTDIR"
   Delete "$SMPROGRAMS\Respawn.lnk"
   Delete "$DESKTOP\Respawn.lnk"

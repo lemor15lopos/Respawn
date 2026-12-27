@@ -8,6 +8,7 @@ const PUERTO = +process.env.PUERTO || 54999;
 const TABLAS = ["messages", "friendships", "reactions", "channels", "categories", "members", "roles", "member_roles", "channel_roles"];
 const OP = { eq: "=", gt: ">", lt: "<", gte: ">=", lte: "<=", ilike: " ilike ", is: " is " };
 const col = c => { if (!/^[a-z_]+$/.test(c)) throw new Error("columna " + c); return `"${c}"`; };
+let cortes = false;
 const almacen = new Map(), usuarios = new Map(), sockets = new Set(), presentes = new Map();
 
 (async () => {
@@ -63,6 +64,7 @@ const almacen = new Map(), usuarios = new Map(), sockets = new Set(), presentes 
   }
 
   const srv = http.createServer(async (req, res) => {
+    if (process.env.CORTA && req.method === "PATCH" && (cortes = !cortes)) return req.socket.destroy();
     const u = new URL(req.url, "http://x"), trozos = [];
     for await (const c of req) trozos.push(c);
     const fin = (c, o) => { res.writeHead(c, { "Content-Type": "application/json" }); res.end(JSON.stringify(o)); };
@@ -109,5 +111,6 @@ const almacen = new Map(), usuarios = new Map(), sockets = new Set(), presentes 
     });
   });
   for (const u of ["ana", "bru", "car"]) await alta(u);
+  srv.keepAliveTimeout = 65000;
   srv.listen(PUERTO, "127.0.0.1", () => console.log("listo " + PUERTO));
 })();

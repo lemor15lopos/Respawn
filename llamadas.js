@@ -24,7 +24,7 @@ async function unirse(canal,contestando=false){
     voz:null,cam:null,pan:null,mudo:false,sordo:false,inicio:null,mensaje:null,ch:null,estado:"Conectando…",timbre:0,reloj:0};
   pintar();
   try{
-    try{ l.voz=await navigator.mediaDevices.getUserMedia({audio:opcionesMicro()}); }
+    try{ l.voz=await pedirMicro(); }
     catch{ l.mudo=true; if(vigente(l)) avisar("Sin micrófono: entras solo para escuchar"); }
     if(!vigente(l)) return soltar(l);
     await cargarPermitidos(l);
@@ -218,7 +218,21 @@ function compartir(){
 }
 
 /* ---------- micrófono, cámara y pantalla ---------- */
-function opcionesMicro(){ const id=guardado.leer("micro",""); return {echoCancellation:true,noiseSuppression:true,autoGainControl:true,...(id?{deviceId:{ideal:id}}:{})}; }
+const limpieza=()=>guardado.leer("limpieza","ruido");
+function opcionesMicro(){ const id=guardado.leer("micro",""), m=limpieza(); return {echoCancellation:true,noiseSuppression:m==="ruido",autoGainControl:m!=="voz",...(id?{deviceId:{ideal:id}}:{})}; }
+let modulo=null;
+async function pedirMicro(){
+  const s=await navigator.mediaDevices.getUserMedia({audio:opcionesMicro()}); if(limpieza()!=="voz") return s;
+  let c;
+  try{
+    modulo??=await WebAssembly.compile(await (await fetch("limpia.wasm")).arrayBuffer());
+    c=new AudioContext({sampleRate:48000,latencyHint:"interactive"}); await c.audioWorklet.addModule("aislar.js"); c.resume();
+    const sale=c.createMediaStreamDestination(); sale.channelCount=1;
+    c.createMediaStreamSource(s).connect(new AudioWorkletNode(c,"aislar",{numberOfInputs:1,numberOfOutputs:1,outputChannelCount:[1],channelCount:1,channelCountMode:"explicit",processorOptions:{modulo}})).connect(sale);
+    const t=sale.stream.getAudioTracks()[0], parar=t.stop.bind(t); t.stop=()=>{ parar(); s.getTracks().forEach(x=>x.stop()); if(c.state!=="closed") c.close(); };
+    return sale.stream;
+  }catch{ c?.close(); s.getAudioTracks()[0].applyConstraints({...opcionesMicro(),noiseSuppression:true}).catch(()=>{}); avisar("Este navegador no permite el aislamiento de voz"); return s; }
+}
 function mudo(v){
   const l=L; if(!l) return; if(!l.voz) return avisar("No hay micrófono. Revisa el permiso y vuelve a entrar");
   l.mudo=v??!l.mudo; Sonidos.tocar(l.mudo?"silenciar":"activar"); if(!l.mudo&&l.sordo) ensordecer(false); l.voz.getAudioTracks().forEach(t=>t.enabled=!l.mudo); contarme(l); pintar();
@@ -251,11 +265,13 @@ async function dispositivos(){
     ...d.filter(x=>x.kind===tipo&&x.deviceId&&x.deviceId!=="default").map(x=>el("option",{value:x.deviceId,textContent:x.label||"Dispositivo",selected:x.deviceId===guardado.leer(clave,"")})));
   dialogo("Sonido de la llamada",el("label",{},"Micrófono",lista("audioinput","micro",cambiarMicro)),
     el("label",{},"Altavoz",lista("audiooutput","altavoz",id=>L?.pares.forEach(p=>p.audios.forEach(a=>a.setSinkId?.(id).catch(()=>avisar("No se pudo cambiar el altavoz")))))),
+    el("label",{},"Ruido de fondo",el("select",{id:"limpieza",onchange:e=>{ guardado.poner("limpieza",e.target.value); cambiarMicro(); }},...Object.entries({ruido:"Quitar el ruido",voz:"Aislamiento de voz",nada:"No quitar nada"}).map(([value,textContent])=>el("option",{value,textContent,selected:value===limpieza()})))),
+    el("small",{textContent:"«Aislamiento de voz» deja pasar solo tu voz: calla la tele y a la gente que hable más lejos que tú. Funciona mejor con el micrófono cerca de la boca."}),
     el("small",{textContent:"El volumen de cada persona se ajusta en su recuadro. Ctrl+Mayús+M silencia el micrófono."}));
 }
 async function cambiarMicro(){
   const l=L; if(!l) return; let s;
-  try{ s=await navigator.mediaDevices.getUserMedia({audio:opcionesMicro()}); }catch{ return avisar("No se pudo usar ese micrófono"); }
+  try{ s=await pedirMicro(); }catch{ return avisar("No se pudo usar ese micrófono"); }
   if(!vigente(l)) return s.getTracks().forEach(t=>t.stop());
   const nueva=s.getAudioTracks()[0]; nueva.enabled=!l.mudo;
   if(!l.voz){ l.voz=s; l.pares.forEach(p=>{ if(p.listo) p.pc.addTrack(nueva,s); }); }
@@ -355,5 +371,5 @@ function pintar(){
 }
 document.addEventListener("keydown",e=>{ if(L && e.ctrlKey && e.shiftKey && e.key.toLowerCase()==="m"){ e.preventDefault(); mudo(); } });
 $("#llamar").onclick=()=>{ const c=app.canal(); if(!c) return; L?.canal===c?colgar():unirse(c); };
-return {unirse,colgar,pintar,revisar,mensajeNuevo,mensajeCambiado,barra,canal:()=>L?.canal||null};
+return {pedirMicro,unirse,colgar,pintar,revisar,mensajeNuevo,mensajeCambiado,barra,canal:()=>L?.canal||null};
 }

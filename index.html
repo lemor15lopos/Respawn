@@ -8,20 +8,32 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icono.svg">
 <link rel="apple-touch-icon" href="icono-lleno.png">
-<link rel="stylesheet" href="estilo.css?v=13">
+<link rel="stylesheet" href="estilo.css?v=15">
 </head>
 <body>
 <div id="fondo" aria-hidden="true"></div>
 <form id="login" class="tarjeta" hidden>
-  <img src="icono.svg" alt="" width="64" height="64">
-  <h1>Respawn</h1>
-  <p>Tu escuadrón te espera</p>
-  <div class="pestanas"><button type="button" id="modo-entrar">Entrar</button><button type="button" id="modo-crear" class="sec">Crear cuenta</button></div>
-  <label id="campo-usuario" hidden>Nombre de usuario<input id="usuario" autocomplete="username" autocapitalize="none" maxlength="20"></label>
-  <label>Correo<input id="email" type="email" required autocomplete="email"></label>
-  <label>Contraseña<input id="clave" type="password" required minlength="6" autocomplete="current-password"></label>
-  <button id="acceder">Entrar</button>
-  <output id="aviso"></output>
+  <section class="presenta">
+    <div class="insignia"><img src="icono.svg" alt="" width="44" height="44">Respawn</div>
+    <h2>Tu escuadrón<br>te espera.</h2>
+    <ul>
+      <li data-ic="micro"><b>Voz, cámara y pantalla</b><small>Con aislamiento del ruido de casa</small></li>
+      <li data-ic="amigos"><b>Servidores para tu gente</b><small>Canales, roles, bots y comandos</small></li>
+      <li data-ic="rayo"><b>Consume muy poco</b><small>La app: 130 MB como máximo</small></li>
+    </ul>
+  </section>
+  <section class="datos">
+    <img class="solo" src="icono.svg" alt="" width="64" height="64">
+    <h1 id="saludo">¡Hola otra vez!</h1>
+    <p id="lema">Entra para seguir donde lo dejaste</p>
+    <div class="pestanas"><button type="button" id="modo-entrar">Entrar</button><button type="button" id="modo-crear" class="sec">Crear cuenta</button></div>
+    <label id="campo-usuario" hidden>Nombre de usuario<input id="usuario" autocomplete="username" autocapitalize="none" maxlength="20"></label>
+    <label>Correo<input id="email" type="email" required autocomplete="email"></label>
+    <label>Contraseña<span class="secreto"><input id="clave" type="password" required minlength="6" autocomplete="current-password"></span></label>
+    <label id="campo-repite" hidden>Repite la contraseña<span class="secreto"><input id="repite" type="password" autocomplete="new-password"></span><small id="iguales" role="status"></small></label>
+    <output id="aviso"></output>
+    <button id="acceder">Entrar</button>
+  </section>
 </form>
 <div id="app" hidden>
   <nav id="rail" aria-label="Servidores"></nav>
@@ -65,13 +77,13 @@
 <dialog id="recorte"></dialog>
 <div id="tostadas" popover="manual" role="status"></div>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-<script src="config.js?v=13"></script>
-<script src="temas.js?v=13"></script>
-<script src="iconos.js?v=13"></script>
-<script src="texto.js?v=13"></script>
-<script src="servidores.js?v=13"></script>
-<script src="sonidos.js?v=13"></script>
-<script src="llamadas.js?v=13"></script>
-<script src="app.js?v=13"></script>
+<script src="config.js?v=15"></script>
+<script src="temas.js?v=15"></script>
+<script src="iconos.js?v=15"></script>
+<script src="texto.js?v=15"></script>
+<script src="servidores.js?v=15"></script>
+<script src="sonidos.js?v=15"></script>
+<script src="llamadas.js?v=15"></script>
+<script src="app.js?v=15"></script>
 </body>
 </html>

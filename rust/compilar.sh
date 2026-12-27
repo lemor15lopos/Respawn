@@ -8,4 +8,5 @@ SIN="--remap-path-prefix=$USERPROFILE=~ --remap-path-prefix=$(cygpath -m "$USERP
 export CXXSTDLIB_x86_64_pc_windows_gnullvm="static=c++" CXXSTDLIB_aarch64_linux_android="c++_static"
 export CARGO_TARGET_X86_64_PC_WINDOWS_GNULLVM_RUSTFLAGS="-L native=$(cygpath -m "$LL")/x86_64-w64-mingw32/lib $SIN"
 export CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS="-C link-arg=-lc++abi $SIN"
+export CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS="$SIN"
 cd "$(dirname "$0")" && cargo "$@"

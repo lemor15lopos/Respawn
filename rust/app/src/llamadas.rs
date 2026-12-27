@@ -93,7 +93,10 @@ fn pintor(bus: &Bus) -> voz::Pintor {
             let d = v.global::<Datos>();
             let grande = d.get_grande() == f.as_str();
             let w = v.window().size().width;
-            ANCHURA.store(if d.get_grande().is_empty() { w.min(960) } else { w.min(1920) }, Relaxed);
+            // Justo los píxeles que ocupa en la ventana: ni borroso ni gasto de más.
+            let hueco = d.get_hueco_video();
+            let cabe = hueco.width.min(hueco.height * c.ancho as f32 / c.alto.max(1) as f32) * v.window().scale_factor();
+            ANCHURA.store(if d.get_grande().is_empty() { cabe.clamp(320.0, 1920.0) as u32 } else { w.min(2560) }, Relaxed);
             if grande {
                 d.set_grande_foto(foto.clone());
             }
@@ -101,6 +104,10 @@ fn pintor(bus: &Bus) -> voz::Pintor {
             if let Some((i, mut x)) = m.iter().enumerate().find(|(_, x)| x.flujo == f.as_str()) {
                 x.foto = foto.clone();
                 m.set_row_data(i, x);
+            }
+            #[cfg(feature = "prueba")]
+            {
+                *crate::prueba::CUADROS.lock().unwrap().entry(f.clone()).or_insert(0u32) += 1;
             }
             FOTOS.with_borrow_mut(|m| m.insert(f, foto));
         });

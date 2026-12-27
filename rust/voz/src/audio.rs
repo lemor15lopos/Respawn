@@ -164,12 +164,12 @@ macro_rules! segun {
 /// Quita el eco y el ruido de tramas de 10 ms.
 pub struct Limpieza {
     eco: Option<aec3::pipelines::linear::LinearPipeline>,
-    ruido: Box<nnnoiseless::DenoiseState<'static>>,
+    ruido: limpia::Limpia,
 }
 impl Default for Limpieza {
     fn default() -> Self {
         let f = aec3::nodes::audio::AudioFormat::ten_ms(HZ, 1);
-        Self { eco: aec3::pipelines::linear::builder(f, f).build().ok(), ruido: nnnoiseless::DenoiseState::new() }
+        Self { eco: aec3::pipelines::linear::builder(f, f).build().ok(), ruido: Default::default() }
     }
 }
 impl Limpieza {
@@ -185,9 +185,7 @@ impl Limpieza {
                 x.copy_from_slice(&y);
             }
         }
-        let y: Vec<f32> = x.iter().map(|s| s * 32767.0).collect();
-        self.ruido.process_frame(x, &y);
-        x.iter_mut().for_each(|s| *s = (*s / 32767.0).clamp(-1.0, 1.0));
+        self.ruido.pasar(x, MODO.load(Relaxed).into());
     }
 }
 
@@ -219,6 +217,12 @@ impl Codificador {
 
 static ELEGIDOS: Mutex<(String, String)> = Mutex::new((String::new(), String::new()));
 static CAMBIOS: AtomicU32 = AtomicU32::new(0);
+static MODO: AtomicU32 = AtomicU32::new(1);
+
+/// 0: no quita nada; 1: quita el ruido; 2: deja solo la voz de quien habla.
+pub fn limpiar(modo: u32) {
+    MODO.store(modo, Relaxed);
+}
 
 /// Micrófono y altavoz que se usan desde ahora (vacío: el del sistema).
 pub fn elegir(micro: &str, altavoz: &str) {

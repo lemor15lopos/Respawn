@@ -24,6 +24,7 @@ probar(async () => {
   await ana.di("enviar hola @BRU ven"); await bru.hasta("mención por nombre", v => v.mensajes.at(-1) === "ana: hola @BRU ven");
 
   await ana.hasta("el bot tiene su cara", v => v.extra.carasBot > 0);
+  await ana.di("miembro RespawnIA"); await ana.hasta("ficha del bot", v => v.campos.some(c => c.includes("RespawnIA"))); await espera(500); await ana.foto("ficha-bot"); await ana.di("cerrar");
   ver("sugiere @todos", (await sug(bru, "@to")).join() === "Avisar a todo el canal", await sug(bru, "@to")); await bru.di("borrador ");
   await ana.di("enviar venga @todos"); await bru.hasta("@todos resalta a los demás", v => v.mensajes.at(-1) === "ana: venga @todos" && v.extra.nombrado); await bru.foto("todos"); ver("a quien lo escribe no", !(await ana.ver()).extra.nombrado);
 
@@ -47,5 +48,7 @@ probar(async () => {
   await bru.formulario("abrir:amigo", { usuario: "ana" }, "buscar"); await ana.di("servidor "); await ana.hasta("solicitud", v => v.lista.some(x => x.includes("Quiere ser"))); await ana.foto("solicitud");
 
   await ana.di("servidor Los Pixeles"); await ana.hasta("vuelve", v => v.titulo === "general"); await ana.di("llamada entrar"); await ana.hasta("se puede llamar en un canal de texto", v => v.llamada === "Esperando a alguien" && v.extra.aqui);
+  const guardado = () => { for (const f of fs.readdirSync(ana.datos, { recursive: true })) if (/[0-9a-f-]{36}\.json$/.test(f)) return JSON.parse(fs.readFileSync(path.join(ana.datos, f), "utf8")); };
+  await ana.di("pulsar abrir:voz"); await espera(500); await ana.foto("aislamiento"); await ana.formulario("abrir:voz", { limpieza: "1" }, "voz-guardar"); await espera(400); ver("aislamiento de voz guardado", guardado()?.limpieza === "voz", guardado()?.limpieza);
   await ana.di("enviar /tts accion: entrar"); await espera(900); await bru.di("enviar léeme esto https://x.com"); await espera(700); const dicho = path.join(ana.datos, "dicho.txt"); ver("lee en voz alta", fs.existsSync(dicho) && fs.readFileSync(dicho, "utf8") === "bru dice: léeme esto un enlace", fs.existsSync(dicho) && fs.readFileSync(dicho, "utf8")); ver("solo en la llamada", !fs.existsSync(path.join(bru.datos, "dicho.txt"))); await ana.di("llamada colgar");
 });
