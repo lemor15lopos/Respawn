@@ -710,7 +710,7 @@ revoke all on public.bot_config from anon, authenticated;
 do $$ begin
   if not exists(select 1 from auth.users where id='b0700000-0000-4000-8000-000000000000') then
     insert into auth.users(id,raw_user_meta_data) values('b0700000-0000-4000-8000-000000000000','{"username":"bot_respawn"}');
-    update public.profiles set display_name='Bot de Respawn',color='#00e5c3',bio='Modero y respondo dudas. Mencióname con @bot_respawn' where id='b0700000-0000-4000-8000-000000000000';
+    update public.profiles set display_name='RespawnIA',color='#00e5c3',bio='Modero y respondo dudas. Mencióname con @bot_respawn' where id='b0700000-0000-4000-8000-000000000000';
   end if;
 end $$;
 do $$ begin

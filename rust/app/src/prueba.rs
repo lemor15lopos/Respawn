@@ -52,7 +52,8 @@ fn orden(v: &Ventana, l: &str) -> Option<()> {
         "enviar" => d.invoke_enviar(x.into()),
         "escribe" => d.invoke_escribiendo_yo(),
         "mas" => d.invoke_mas(),
-        "adjunto" | "tema" => {}
+        "adjunto" | "tema" | "retrato" => {}
+        "saltar" => d.invoke_saltar(d.get_mensajes().iter().filter(|m| m.nota).last()?.id, x.parse().ok()?),
         "oir" => d.invoke_mensaje("archivo".into(), d.get_mensajes().iter().find(|m| m.archivo.contains(x))?.id),
         "cerrar" => d.set_dialogo(false),
         "pulsar" => d.invoke_pulsar(x.into()),
@@ -80,9 +81,11 @@ fn orden(v: &Ventana, l: &str) -> Option<()> {
             let campos: Vec<_> = d.get_campos().iter().map(|c| format!("{}|{}|{}|{}", c.tipo, c.id, c.texto, c.valor)).collect();
             let mensajes: Vec<_> = d.get_mensajes().iter().map(|m| format!("{}: {}{}{}{}", m.autor, m.texto, if m.archivo.is_empty() { String::new() } else { format!("{{{}|{}x{}}}", m.archivo, m.foto.size().width, m.foto.size().height) }, if m.cita.is_empty() { String::new() } else { format!(" <{}>", m.cita) }, if m.reacciones.is_empty() { String::new() } else { format!(" [{}]", m.reacciones) })).collect();
             let s: Vec<_> = d.get_servidores().iter().map(|s| format!("{}({})", s.nombre, s.nuevos)).collect();
+            let mi_cara = { let r = d.get_mi_cara(); let i = d.invoke_retrato(r.clone(), 36, 36, 18, 0); format!("{}|{}", r, i.size().width) };
             println!("{}", serde_json::json!({"pantalla": d.get_pantalla().as_str(), "aviso": d.get_aviso().as_str(), "error": d.get_error_entrada().as_str(), "lista": filas(d.get_lista()), "miembros": filas(d.get_miembros()),
-                "servidores": s, "titulo": d.get_titulo().as_str(), "pista": d.get_pista().as_str(), "escribiendo": d.get_escribiendo().as_str(), "mensajes": mensajes, "dialogo": d.get_dialogo(), "dialogoTitulo": d.get_dialogo_titulo().as_str(), "campos": campos, "temas": d.get_campos().iter().find(|c| c.id == "tema").map(|c| c.opciones.iter().map(|o| o.to_string()).collect::<Vec<_>>()),
-                "borrador": d.get_borrador().as_str(), "adjuntos": d.get_adjuntos().as_str(), "grabando": d.get_grabando(), "conFondo": d.get_fondo().size().width > 0, "llamada": if d.get_en_llamada() { d.get_llamada_estado().to_string() } else { String::new() }, "entrante": d.get_entrante().as_str(), "puedeLlamar": d.get_puede_llamar(),
+                "servidores": s, "titulo": d.get_titulo().as_str(), "pista": d.get_pista().as_str(), "escribiendo": d.get_escribiendo().as_str(), "mensajes": mensajes, "dialogo": d.get_dialogo(), "dialogoTitulo": d.get_dialogo_titulo().as_str(), "campos": campos, "temas": d.get_campos().iter().find(|c| c.id == "temas").map(|c| c.opciones.iter().map(|o| o.to_string()).collect::<Vec<_>>()),
+                "borrador": d.get_borrador().as_str(), "adjuntos": d.get_adjuntos().as_str(), "grabando": d.get_grabando(), "nota": format!("{}|{:.2}|{}", d.get_nota_suena(), d.get_nota_p(), d.get_nota_t()), "duraciones": d.get_mensajes().iter().filter(|m| m.nota).map(|m| d.invoke_dura(m.ruta, 0).to_string()).collect::<Vec<_>>(),
+                "miCara": mi_cara, "iconoServidor": d.get_servidores().iter().next().map(|s| s.cara.to_string()), "conFondo": d.get_fondo().size().width > 0, "llamada": if d.get_en_llamada() { d.get_llamada_estado().to_string() } else { String::new() }, "entrante": d.get_entrante().as_str(), "puedeLlamar": d.get_puede_llamar(),
                 "videos": d.get_videos().iter().map(|v| format!("{} {}x{}", v.nombre, v.foto.size().width, v.foto.size().height)).collect::<Vec<_>>(), "hablantes": d.get_hablantes().iter().map(|h| format!("{}{}{}{}", h.nombre, if h.unido { "+" } else { "" }, if h.habla { "!" } else { "" }, if h.mudo { "-" } else { "" })).collect::<Vec<_>>(), "sinConexion": d.get_sin_conexion()}));
             return Some(());
         }
@@ -101,6 +104,9 @@ pub fn empezar(bus: Bus) {
             }
             if let Some(r) = l.strip_prefix("tema ") {
                 bus.enviar(Accion::Imagen(r.trim().into()));
+            }
+            if let Some((q, r)) = l.strip_prefix("retrato ").and_then(|r| r.split_once(' ')) {
+                bus.enviar(Accion::Retrato(match q { "portada" => "portada", "servidor" => "servidor", _ => "avatar" }, r.trim().into()));
             }
             let _ = bus.ventana.upgrade_in_event_loop(move |v| {
                 if orden(&v, l.trim()).is_none() {

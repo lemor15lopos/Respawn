@@ -186,6 +186,9 @@ impl Api {
             .await?;
         leer(r).await.map(drop)
     }
+    pub async fn publico(&self, cubo: &str, ruta: &str, tope: usize) -> Res<Vec<u8>> {
+        recibir(self.http.get(format!("{}/storage/v1/object/public/{cubo}/{ruta}", url())).send().await?, tope).await
+    }
     pub async fn bajar(&self, cubo: &str, ruta: &str, tope: usize) -> Res<Vec<u8>> {
         let r = self
             .http
@@ -194,6 +197,11 @@ impl Api {
             .bearer_auth(self.token().await?)
             .send()
             .await?;
+        recibir(r, tope).await
+    }
+}
+async fn recibir(r: reqwest::Response, tope: usize) -> Res<Vec<u8>> {
+    {
         let mut r = leer(r).await?;
         let mut b = Vec::new();
         while let Some(t) = r.chunk().await? {

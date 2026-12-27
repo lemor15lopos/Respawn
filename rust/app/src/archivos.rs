@@ -1,3 +1,4 @@
+use image::ImageDecoder;
 use nucleo::{api::Api, Fallo, Res};
 use slint::{Rgba8Pixel, SharedPixelBuffer};
 use std::path::{Path, PathBuf};
@@ -33,7 +34,14 @@ pub fn abrir(b: Vec<u8>) -> Option<image::DynamicImage> {
     limites.max_image_height = Some(10_000);
     limites.max_alloc = Some(120 * 1024 * 1024);
     l.limits(limites);
-    l.decode().ok()
+    let mut d = l.into_decoder().ok()?;
+    if d.total_bytes() > 120 * 1024 * 1024 {
+        return None;
+    }
+    let giro = d.orientation().unwrap_or(image::metadata::Orientation::NoTransforms);
+    let mut i = image::DynamicImage::from_decoder(d).ok()?;
+    i.apply_orientation(giro);
+    Some(i)
 }
 fn miniatura(b: Vec<u8>) -> Option<Foto> {
     let i = abrir(b)?;

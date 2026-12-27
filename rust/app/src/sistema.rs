@@ -121,18 +121,17 @@ mod so {
         unsafe { GetWindowThreadProcessId(GetForegroundWindow(), &mut p) };
         p == std::process::id()
     }
-    pub fn notificar(titulo: &str, texto: &str, _: &str, _: bool, al_pulsar: impl Fn() + Send + 'static) {
+    pub fn notificar(titulo: &str, texto: &str, _: &str, llama: bool, al_pulsar: impl Fn(&str) + Send + 'static) {
         if cfg!(feature = "prueba") {
             let _ = std::fs::write(super::carpeta().join("aviso.txt"), format!("{titulo}\n{texto}"));
             return;
         }
-        use tauri_winrt_notification::{Sound, Toast};
-        let _ = Toast::new(APP)
-            .title(titulo)
-            .text1(texto)
-            .sound(Some(Sound::Default))
-            .on_activated(move |_| {
-                al_pulsar();
+        use tauri_winrt_notification::{Duration, Sound, Toast};
+        let mut t = Toast::new(APP).title(titulo).text1(texto);
+        t = if llama { t.sound(None).duration(Duration::Long).add_button("Contestar", "contestar").add_button("Rechazar", "rechazar") } else { t.sound(Some(Sound::Default)) };
+        let _ = t
+            .on_activated(move |a| {
+                al_pulsar(a.as_deref().unwrap_or(""));
                 Ok(())
             })
             .show();
@@ -154,7 +153,7 @@ mod so {
     pub fn activa() -> bool {
         true
     }
-    pub fn notificar(_: &str, _: &str, _: &str, _: bool, _: impl Fn() + Send + 'static) {}
+    pub fn notificar(_: &str, _: &str, _: &str, _: bool, _: impl Fn(&str) + Send + 'static) {}
 }
 #[cfg(not(target_os = "android"))]
 mod comun {
@@ -205,7 +204,7 @@ mod so {
     pub fn activa() -> bool {
         crate::android::visible()
     }
-    pub fn notificar(titulo: &str, texto: &str, canal: &str, llama: bool, _: impl Fn() + Send + 'static) {
+    pub fn notificar(titulo: &str, texto: &str, canal: &str, llama: bool, _: impl Fn(&str) + Send + 'static) {
         pedir(if llama { "llama" } else { "avisar" }, titulo, texto, canal);
     }
     pub fn quitar_aviso(canal: &str, llama: bool) {

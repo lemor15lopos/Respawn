@@ -467,7 +467,7 @@ impl App {
         };
         let uno = |ses: &str, uid: &str, mudo: bool, sordo: bool, unido: bool| {
             let p = self.perfiles.get(uid).cloned().unwrap_or_default();
-            Hablante { id: uid.into(), nombre: p.nombre().into(), letra: letra(p.nombre()).into(), color: color(&p.color), mudo, sordo, habla: !mudo && l.hablan.contains(ses), unido }
+            Hablante { id: uid.into(), nombre: p.nombre().into(), letra: letra(p.nombre()).into(), color: color(&p.color), cara: p.cara().into(), marco: p.frame.as_str().into(), mudo, sordo, habla: !mudo && l.hablan.contains(ses), unido }
         };
         let mut g = vec![uno("", &self.yo.id, l.mudo || l.sin_micro, l.sordo, l.dentro)];
         let mut otros: Vec<_> = l.gente.iter().collect();
@@ -476,6 +476,9 @@ impl App {
         let mut videos: Vec<(String, String, bool)> = vec![];
         if l.emite[0] {
             videos.push((l.v.flujo(voz::Que::Cam), "Tú".into(), false));
+        }
+        if l.emite[1] {
+            videos.push((l.v.flujo(voz::Que::Pan), "Tu pantalla".into(), false));
         }
         for p in l.gente.values() {
             let n = self.nombre(&p.uid);

@@ -253,6 +253,7 @@ async function entrar(){
     yo:()=>yo, canal:()=>canal, refrescar, irAAmigos:()=>{vista="amigos";cerrarChat();pintarRail();pintarLista()}});
   tel=Llamadas({ db,ok,avisar,dialogo,nombre,perfiles,avatar,portada,cargarPerfiles,irA,tituloDe,anunciar,yo:()=>yo,canal:()=>canal,indice:()=>indice,
     silenciado:id=>silenciados.has(id),mostrar:m=>{ if(m.channel_id===canal){ const f=alFinal(); pintarMensaje(m); if(f) abajo(); } }});
+  if(window.Notification?.permission==="default") addEventListener("click",()=>Notification.requestPermission(),{once:true});
   cerrarChat();
   await Promise.all([cargarIndice(),
     db.from("reactions").select("id").limit(1).then(r=>{ hayReacciones=!r.error; }),
@@ -369,7 +370,7 @@ function pitido(m){ if(yo.status!=="ocupado") Sonidos.tocar(meNombra(m)||!indice
 async function notificar(m){
   if(window.Notification?.permission!=="granted" || yo.status==="ocupado") return;
   const c=indice.get(m.channel_id), de=nombre(perfiles.get(m.user_id));
-  const titulo=c?.server_id?`${de} en #${sinVoz(c.name)}`:de, op={body:resumen(m),tag:m.channel_id,icon:"icono192.png",data:{canal:m.channel_id}};
+  const titulo=c?.server_id?`${de} en #${sinVoz(c.name)}`:de, op={body:m.content===LLAMANDO?"📞 Te está llamando":resumen(m),tag:m.channel_id,icon:"icono192.png",data:{canal:m.channel_id},...(m.content===LLAMANDO?{requireInteraction:true,renotify:true,vibrate:[400,200,400,200,400]}:{})};
   try{ const n=new Notification(titulo,op); n.onclick=()=>{ window.focus(); n.close(); irA(m.channel_id); }; }
   catch{ (await navigator.serviceWorker?.getRegistration())?.showNotification(titulo,op); } // en Android solo funciona así
 }
@@ -389,7 +390,7 @@ async function llega(m){
   if(leyendo){ visto=Math.max(visto,m.id); return guardarLeidos(); }
   const ajeno=contar(m); guardarLeidos();
   if(!ajeno || (silenciados.has(m.channel_id) && !meNombra(m))) return;
-  if(![LLAMANDO,RECHAZADA].includes(m.content)) pitido(m); if(document.hidden) notificar(m);
+  if(![LLAMANDO,RECHAZADA].includes(m.content)) pitido(m); if(document.hidden || (m.content===LLAMANDO && !document.hasFocus())) notificar(m);
 }
 document.addEventListener("visibilitychange",()=>{ if(!document.hidden && canal) marcarLeido(canal); });
 function dialogoAvisos(){
@@ -691,6 +692,23 @@ function abrirImagen(src,nombreArchivo){
 }
 $("#visor").onclick=e=>{ if(e.target===$("#visor")||e.target.tagName==="IMG") $("#visor").close(); };
 const peso = b => b>=1048576 ? (b/1048576).toFixed(1).replace(".",",")+" MB" : Math.ceil((b||0)/1024)+" KB";
+let notaSonando=null, lectorAudio=null;
+function notaDeVoz(src,m){
+  const N=40, t=s=>`${Math.floor(s/60)}:${String(Math.floor(s%60)).padStart(2,"0")}`, a=el("audio",{preload:"none",src}); let dura=0;
+  const barras=Array.from({length:N},()=>el("i")), onda=el("span",{className:"onda",title:"Ir a un punto"},...barras), tiempo=el("small",{textContent:" "});
+  const b=botonIcono("tocar","Reproducir la nota de voz",()=>{ if(!a.paused) return a.pause(); if(notaSonando&&notaSonando!==a) notaSonando.pause(); notaSonando=a; a.play().catch(()=>avisar("No se pudo reproducir")); });
+  const pinta=()=>{ const p=dura?a.currentTime/dura:0; barras.forEach((x,i)=>x.classList.toggle("oida",i<p*N)); tiempo.textContent=t(a.currentTime||dura); };
+  const cambia=()=>{ b.replaceChildren(icono(a.paused?"tocar":"pausa")); b.title=a.paused?"Reproducir la nota de voz":"Pausar"; b.setAttribute("aria-label",b.title); pinta(); };
+  a.onplay=a.onpause=cambia; a.ontimeupdate=pinta; a.onended=()=>{ a.currentTime=0; cambia(); };
+  onda.onclick=e=>{ const c=onda.getBoundingClientRect(); if(dura){ a.currentTime=Math.min(.98,(e.clientX-c.left)/c.width)*dura; pinta(); if(a.paused) b.click(); } };
+  if((m.file_size||0)<3e6) (async()=>{
+    lectorAudio??=new OfflineAudioContext(1,1,48000);
+    const x=await lectorAudio.decodeAudioData(await (await fetch(src)).arrayBuffer()), d=x.getChannelData(0), n=Math.ceil(d.length/N); dura=x.duration;
+    const v=barras.map((_,i)=>{ let s=0; const f=Math.min(d.length,(i+1)*n); for(let k=i*n;k<f;k+=8) s+=d[k]*d[k]; return Math.sqrt(s/(n/8)); }), M=Math.max(.004,...v);
+    barras.forEach((x,i)=>x.style.height=Math.max(12,Math.sqrt(v[i]/M)*100)+"%"); pinta();
+  })().catch(()=>{ tiempo.textContent=peso(m.file_size); });
+  return el("div",{className:"nota-voz"},b,el("span",{className:"medio"},onda,tiempo),avatar(perfiles.get(m.user_id)),a);
+}
 function adjunto(m){
   if(adjuntos.has(m.id)) return adjuntos.get(m.id);
   const caja=el("div",{className:"adjunto"}); adjuntos.set(m.id,caja);
@@ -701,9 +719,10 @@ function adjunto(m){
     let pegado=alFinal(); const cargado=()=>{ if(pegado) abajo(); };
     if(tipo==="image") caja.append(el("button",{type:"button",className:"foto",title:"Ampliar",onclick:()=>abrirImagen(src,m.file_name)},el("img",{loading:"lazy",decoding:"async",alt:m.file_name,onload:cargado,src})));
     else if(tipo==="video") caja.append(el("video",{src,controls:true,preload:"metadata",onloadedmetadata:cargado}));
+    else if(/^audio\/(webm|ogg)/.test(m.file_type)) caja.append(notaDeVoz(src,m));
     else if(tipo==="audio") caja.append(el("audio",{src,controls:true,preload:"metadata"}));
     else caja.append(el("button",{type:"button",className:"archivo",title:"Descargar",onclick:e=>descargar(src,m.file_name,e.currentTarget)},icono("archivo"),el("span",{textContent:m.file_name}),el("small",{textContent:peso(m.file_size)})));
-    if(tipo==="video"||tipo==="audio") caja.append(boton("Descargar",e=>descargar(src,m.file_name,e.target)));
+    if(tipo==="video"||tipo==="audio"&&!/^audio\/(webm|ogg)/.test(m.file_type)) caja.append(boton("Descargar",e=>descargar(src,m.file_name,e.target)));
     cargado();
   });
   return caja;

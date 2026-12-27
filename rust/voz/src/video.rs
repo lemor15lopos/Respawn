@@ -76,6 +76,7 @@ fn emitir(e: &Emisor, q: Que, flujo: &str, mut fuente: Fuente, mut b: Vec<u8>, m
     let mut yuv = YUVBuffer::new(tam.0, tam.1);
     let (inicio, paso) = (Instant::now(), Duration::from_micros(1_000_000 / fps));
     let mut toca = inicio;
+    let mut n = 0u32;
     while e.activo(q) {
         if yuv.dimensions() != tam {
             yuv = YUVBuffer::new(tam.0, tam.1);
@@ -90,9 +91,10 @@ fn emitir(e: &Emisor, q: Que, flujo: &str, mut fuente: Fuente, mut b: Vec<u8>, m
                 let _ = e.tramas.send((q, v.into(), inicio.elapsed().as_micros() as u64 * 9 / 100));
             }
         }
-        if q == Que::Cam {
-            (e.pintor)("", flujo, reducir(&yuv, 480));
+        if q == Que::Cam || n % 4 == 0 {
+            (e.pintor)("", flujo, reducir(&yuv, if q == Que::Cam { 480 } else { 960 }));
         }
+        n = n.wrapping_add(1);
         toca = (toca + paso).max(Instant::now());
         std::thread::sleep(toca.saturating_duration_since(Instant::now()));
         let mut fallos = 0;
@@ -180,6 +182,19 @@ impl Receptor {
 fn abrir(q: Que) -> Option<Fuente> {
     if cfg!(feature = "prueba") {
         let mut n = 0usize;
+        if q == Que::Pan && std::env::var_os("PANTALLA_GRANDE").is_some() {
+            return Some(Box::new(move |b| {
+                n += 1;
+                b.clear();
+                for y in 0..1080usize {
+                    for x in 0..1920usize {
+                        let v = if ((x + n * 6) / 7 * 31 + y / 11 * 17) % 5 < 2 { 235 } else { 25 };
+                        b.extend([v, v, if x < 960 { 220 } else { v }, 255]);
+                    }
+                }
+                Some((1920, 1080))
+            }));
+        }
         return Some(Box::new(move |b| {
             n += 4;
             let base = if q == Que::Cam { [40, 40, 220, 255] } else { [220, 120, 30, 255] };

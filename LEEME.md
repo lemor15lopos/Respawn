@@ -21,6 +21,7 @@ Chat con servidores, canales, rangos, llamadas con cámara y pantalla compartida
 
 Para una Respawn nueva: crea un proyecto en https://supabase.com, ejecuta `respawn.sql` y pon la Project URL y la clave
 publishable en `config.js`. Nunca la `secret` ni la `service_role`.
+La foto del bot es opcional: súbela al bucket `perfiles`, en la carpeta con su id, y pon la ruta en `avatar_path`.
 
 ## Compilar
 El código está en `rust`. Se compila en Windows con Git Bash, Rust `stable-x86_64-pc-windows-gnullvm` y llvm-mingw en `%LOCALAPPDATA%\llvm-mingw`.

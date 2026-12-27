@@ -1,5 +1,5 @@
 // Red primero; si no hay internet, usa la copia guardada de la interfaz
-const CACHE="respawn-10";
+const CACHE="respawn-11";
 self.addEventListener("activate",e=>e.waitUntil(caches.keys().then(k=>Promise.all(k.filter(x=>x.startsWith("respawn")&&x!==CACHE).map(x=>caches.delete(x))))));
 self.addEventListener("fetch",e=>{
   if(e.request.method!=="GET" || new URL(e.request.url).origin!==location.origin) return;

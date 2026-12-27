@@ -6,6 +6,13 @@ use slint::{Color, ComponentHandle, Rgba8Pixel, SharedPixelBuffer};
 
 pub const COLORES: [(&str, &str); 7] = [("fondo", "Fondo"), ("fondo2", "Barras"), ("panel", "Botones"), ("texto", "Texto"), ("suave", "Texto suave"), ("acento", "Principal"), ("acento2", "Secundario")];
 
+pub const FUENTES: [(&str, &str); 5] = [("respawn", "Respawn"), ("sistema", "Del sistema"), ("mono", "Monoespaciada"), ("serif", "Con serifa"), ("redonda", "Redonda")];
+#[cfg(not(target_os = "android"))]
+const LETRAS: [(&str, &str); 5] = [("respawn", "Segoe UI"), ("sistema", "Segoe UI"), ("mono", "Consolas"), ("serif", "Georgia"), ("redonda", "Trebuchet MS")];
+#[cfg(target_os = "android")]
+const LETRAS: [(&str, &str); 5] = [("respawn", "Roboto"), ("sistema", "Roboto"), ("mono", "Droid Sans Mono"), ("serif", "Noto Serif"), ("redonda", "Roboto")];
+pub const AJUSTES: [(&str, &str); 3] = [("cover", "Llenar la ventana"), ("contain", "Ver entera"), ("auto", "Repetir en mosaico")];
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Tema {
@@ -18,11 +25,14 @@ pub struct Tema {
     pub acento: String,
     pub acento2: String,
     pub efecto: String,
+    pub fuente: String,
+    pub compacto: bool,
+    pub radio: f32,
 }
 impl Default for Tema {
     fn default() -> Self {
         let t = |x: &str| x.to_string();
-        Self { nombre: t("Neón"), fondo: t("#0d0f17"), fondo2: t("#141826"), panel: t("#1b2033"), texto: t("#eef0ff"), suave: t("#8b91b3"), acento: t("#7c5cff"), acento2: t("#00e5c3"), efecto: t("ninguno") }
+        Self { nombre: t("Neón"), fondo: t("#0d0f17"), fondo2: t("#141826"), panel: t("#1b2033"), texto: t("#eef0ff"), suave: t("#8b91b3"), acento: t("#7c5cff"), acento2: t("#00e5c3"), efecto: t("ninguno"), fuente: t("respawn"), compacto: false, radio: 14.0 }
     }
 }
 #[derive(Clone, Serialize, Deserialize)]
@@ -32,10 +42,12 @@ pub struct Fondo {
     pub imagen: Option<String>,
     pub oscuro: u32,
     pub paneles: u32,
+    pub borroso: u32,
+    pub ajuste: String,
 }
 impl Default for Fondo {
     fn default() -> Self {
-        Self { imagen: None, oscuro: 35, paneles: 72 }
+        Self { imagen: None, oscuro: 35, paneles: 72, borroso: 0, ajuste: "cover".into() }
     }
 }
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -47,7 +59,7 @@ pub struct Aspecto {
     pub fondo: Fondo,
 }
 
-fn rgb(t: &str) -> Option<[u8; 3]> {
+pub fn rgb(t: &str) -> Option<[u8; 3]> {
     let h = t.strip_prefix('#').filter(|h| h.len() == 6 && h.bytes().all(|b| b.is_ascii_hexdigit()))?;
     let n = u32::from_str_radix(h, 16).ok()?;
     Some([(n >> 16) as u8, (n >> 8) as u8, n as u8])
@@ -72,6 +84,7 @@ impl Tema {
                 *self.color(k) = base.color(k).clone();
             }
         }
+        self.radio = if self.radio.is_finite() { self.radio.clamp(0.0, 24.0) } else { 14.0 };
         // «Cristal» usa blancos transparentes: aquí se mezclan con el fondo
         if self.efecto == "cristal" {
             let f = rgb(&self.fondo).unwrap_or_default();
@@ -99,6 +112,7 @@ pub fn leer(b: &[u8]) -> Res<Aspecto> {
     a.tema = a.tema.validar();
     a.fondo.oscuro = a.fondo.oscuro.min(90);
     a.fondo.paneles = a.fondo.paneles.clamp(15, 100);
+    a.fondo.borroso = a.fondo.borroso.min(30);
     Ok(a)
 }
 pub fn imagen_a_dato(b: &[u8]) -> Res<String> {
@@ -108,11 +122,40 @@ pub fn imagen_a_dato(b: &[u8]) -> Res<String> {
     image::codecs::jpeg::JpegEncoder::new_with_quality(&mut s, 85).encode_image(&i).map_err(|_| Fallo("No se pudo leer esa imagen".into()))?;
     Ok(format!("data:image/jpeg;base64,{}", B64.encode(s)))
 }
-fn dato_a_imagen(t: &str) -> Option<SharedPixelBuffer<Rgba8Pixel>> {
+fn dato_a_imagen(t: &str, borroso: u32) -> Option<SharedPixelBuffer<Rgba8Pixel>> {
     let b = B64.decode(t.strip_prefix("data:image/")?.split_once(";base64,")?.1).ok()?;
     let i = archivos::abrir(b)?;
-    let i = if i.width() > 1920 || i.height() > 1080 { i.thumbnail(1920, 1080) } else { i }.into_rgba8();
+    let i = if i.width() > 1920 || i.height() > 1080 { i.thumbnail(1920, 1080) } else { i };
+    let i = if borroso > 0 { i.thumbnail(960, 540).fast_blur(borroso as f32 / 2.0) } else { i }.into_rgba8();
     Some(SharedPixelBuffer::clone_from_slice(&i, i.width(), i.height()))
+}
+fn hsl(h: f32, s: f32, l: f32) -> String {
+    let a = s * l.min(1.0 - l);
+    let f = |n: f32| {
+        let k = (n + h / 30.0) % 12.0;
+        ((l - a * (k - 3.0).min(9.0 - k).clamp(-1.0, 1.0)) * 255.0).round() as u8
+    };
+    format!("#{:02x}{:02x}{:02x}", f(0.0), f(8.0), f(4.0))
+}
+pub fn de_imagen(t: &str, base: &Tema) -> Option<Tema> {
+    let i = archivos::abrir(B64.decode(t.split_once(";base64,")?.1).ok()?)?.thumbnail_exact(72, 72).into_rgb8();
+    let mut tonos = [(0f32, 0usize); 24];
+    tonos.iter_mut().enumerate().for_each(|(i, t)| t.1 = i);
+    for p in i.pixels() {
+        let [r, v, a] = p.0.map(|x| x as f32 / 255.0);
+        let (m, x) = (r.max(v).max(a), r.max(v).max(a) - r.min(v).min(a));
+        if x < 0.08 {
+            continue;
+        }
+        let h = if m == r { ((v - a) / x + 6.0) % 6.0 } else if m == v { (a - r) / x + 2.0 } else { (r - v) / x + 4.0 };
+        tonos[(h * 4.0) as usize % 24].0 += x * x * m;
+    }
+    tonos.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let (hay, k) = (tonos[0].0 > 0.0, tonos[0].1);
+    let (h, s) = (if hay { k } else { 17 } as f32 * 15.0 + 7.0, if hay { 1.0 } else { 0.15 });
+    let h2 = tonos.iter().find(|t| t.0 > tonos[0].0 * 0.08 && { let d = t.1.abs_diff(k); d.min(24 - d) >= 4 }).map_or((h + 150.0) % 360.0, |t| t.1 as f32 * 15.0 + 7.0);
+    Some(Tema { nombre: "Mi imagen".into(), fondo: hsl(h, 0.34 * s, 0.065), fondo2: hsl(h, 0.30 * s, 0.115), panel: hsl(h, 0.27 * s, 0.18), texto: hsl(h, 0.5 * s, 0.96), suave: hsl(h, 0.22 * s, 0.70),
+        acento: hsl(h, 0.72 * s, 0.56), acento2: hsl(h2, 0.8 * s, 0.62), efecto: "ninguno".into(), ..base.clone() })
 }
 impl Aspecto {
     pub fn cargar() -> Self {
@@ -124,7 +167,8 @@ impl Aspecto {
         }
     }
     pub fn aplicar(&self, v: &slint::Weak<Ventana>) {
-        let foto = self.fondo.imagen.as_deref().and_then(dato_a_imagen);
+        let foto = self.fondo.imagen.as_deref().and_then(|i| dato_a_imagen(i, self.fondo.borroso));
+        let ajuste = self.fondo.ajuste.clone();
         let alfa = if foto.is_some() { self.fondo.paneles as f32 / 100.0 } else { 1.0 };
         let (mut t, claro, oscuro) = (self.tema.clone(), self.tema.claro(), self.fondo.oscuro as f32 / 100.0);
         let _ = v.upgrade_in_event_loop(move |v| {
@@ -140,6 +184,12 @@ impl Aspecto {
             g.set_acento(c("acento"));
             g.set_verde(c("acento2"));
             let d = v.global::<Datos>();
+            if let Some((_, l)) = LETRAS.iter().find(|l| l.0 == t.fuente) {
+                g.set_letra((*l).into());
+            }
+            g.set_compacto(t.compacto);
+            g.set_radio(t.radio);
+            d.set_ajuste(ajuste.into());
             d.set_oscuro(oscuro);
             d.set_fondo(foto.map(slint::Image::from_rgba8).unwrap_or_default());
             v.invoke_claro(claro);
@@ -157,8 +207,10 @@ mod pruebas {
         assert!(l.len() >= 3 && l.iter().any(|t| t.claro()) && l.iter().all(|t| t.efecto != "cristal"));
         let a = leer(br##"{"nombre":"X","fondo":"#ffffff","panel":"url(malo)","fondoApp":{"imagen":"https://malo.es/a.png","paneles":3}}"##).unwrap();
         assert_eq!((a.tema.claro(), a.tema.panel.as_str(), a.fondo.paneles), (true, "#1b2033", 15));
-        assert!(dato_a_imagen(a.fondo.imagen.as_deref().unwrap()).is_none() && leer(b"nada").is_err());
+        assert!(dato_a_imagen(a.fondo.imagen.as_deref().unwrap(), 0).is_none() && leer(b"nada").is_err());
         let d = imagen_a_dato(include_bytes!("../ui/icono.png")).unwrap();
-        assert!(dato_a_imagen(&d).is_some());
+        assert!(dato_a_imagen(&d, 5).is_some());
+        let t = de_imagen(&d, &Tema::default()).unwrap();
+        assert!(t.nombre == "Mi imagen" && rgb(&t.acento).is_some() && !t.claro());
     }
 }

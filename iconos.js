@@ -1,5 +1,7 @@
 // Iconos (trazos SVG propios) y emojis del selector
 const TRAZOS = {
+  tocar:'<path fill="currentColor" stroke-width="1" d="M8 5v14l11-7z"/>',
+  pausa:'<path fill="currentColor" stroke-width="1" d="M7 5h3.500v14H7zM13.500 5H17v14h-3.500z"/>',
   reaccion:'<path d="M20.500 11a8.500 8.500 0 1 1-7.500-7.400M8.500 14.500c1.800 2.200 5 2.200 6.800 0M9 9.500h.01M14.500 9.500h.01M19 2.500v6M16 5.500h6"/>',
   ampliar:'<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>',
   reducir:'<path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5"/>',

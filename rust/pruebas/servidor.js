@@ -66,7 +66,8 @@ const almacen = new Map(), usuarios = new Map(), sockets = new Set(), presentes 
     for await (const c of req) trozos.push(c);
     const fin = (c, o) => { res.writeHead(c, { "Content-Type": "application/json" }); res.end(JSON.stringify(o)); };
     try {
-      const alm = /^\/storage\/v1\/object\/(?:authenticated\/)?archivos\/(.+)$/.exec(u.pathname)?.[1];
+      if (u.pathname === "/storage/v1/object/perfiles" && req.method === "DELETE") { JSON.parse(Buffer.concat(trozos)).prefixes.forEach(x => almacen.delete(x)); return fin(200, []); }
+      const alm = /^\/storage\/v1\/object\/(?:authenticated\/(?=archivos)|public\/(?=perfiles))?(?:archivos|perfiles)\/(.+)$/.exec(u.pathname)?.[1];
       if (alm && req.method === "POST") { almacen.set(alm, Buffer.concat(trozos)); return fin(200, {}); }
       if (alm) { const f = almacen.get(alm); if (!f) return fin(404, { message: "no existe" }); res.writeHead(200); return res.end(f); }
       const b = trozos.length ? JSON.parse(Buffer.concat(trozos)) : null;

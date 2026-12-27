@@ -63,17 +63,17 @@ class App {
   await espera(300); ver("aviso con la ventana en segundo plano", fs.existsSync(path.join(bru.datos, "aviso.txt")) && fs.readFileSync(path.join(bru.datos, "aviso.txt"), "utf8") === "ana\n¡Hola, ñandú!");
 
   await ana.di("fila bru"); await ana.hasta("se puede llamar", v => v.puedeLlamar); await ana.di("llamada entrar");
-  await bru.hasta("suena la llamada", v => v.entrante === "ana", 8000); await bru.foto("6-entrante"); await bru.di("llamada contestar");
+  await bru.hasta("suena la llamada", v => v.entrante === "ana", 8000); await espera(200); ver("aviso de llamada", fs.readFileSync(path.join(bru.datos, "aviso.txt"), "utf8") === "ana\n📞 Te está llamando"); await bru.foto("6-entrante"); await bru.di("llamada contestar");
   await ana.hasta("ana oye a bru", v => v.llamada === "En llamada" && v.hablantes.includes("bru+!"), 12000); await bru.hasta("bru oye a ana", v => v.hablantes.includes("ana+!"), 12000);
   await bru.di("llamada cam"); await ana.hasta("ana ve la cámara de bru", v => v.videos.length === 1 && /^bru \d{3}/.test(v.videos[0]), 12000); await bru.hasta("bru se ve a sí mismo", v => v.videos.some(x => /^Tú \d{3}/.test(x)));
-  await ana.di("llamada pan"); await bru.hasta("bru ve la pantalla de ana", v => v.videos.some(x => /^Pantalla de ana \d{3}/.test(x)), 12000); await bru.foto("11-video");
+  await ana.di("llamada pan"); await ana.hasta("ana ve lo que transmite", v => v.videos.some(x => /^Tu pantalla 960x540/.test(x)), 12000); await bru.hasta("bru ve la pantalla de ana", v => v.videos.some(x => /^Pantalla de ana \d{3}/.test(x)), 12000); await bru.foto("11-video");
   await ana.foto("7-llamada"); await bru.di("llamada cam"); await ana.di("llamada pan"); await ana.hasta("al apagar desaparece", v => !v.videos.length); await bru.hasta("y en el otro también", v => !v.videos.length);
   await bru.di("llamada mudo"); await ana.hasta("silenciado en los dos lados", v => v.hablantes.includes("bru+-"));
   await espera(1500); await ana.di("llamada colgar"); await bru.hasta("al colgar uno se acaba", v => v.llamada === ""); await bru.hasta("queda la duración", v => /^ana: 📞 Llamada de \d+ s/.test(v.mensajes.at(-1)));
   await ana.di("llamada entrar"); await bru.hasta("segunda llamada", v => v.entrante === "ana", 8000); await bru.di("llamada rechazar"); await ana.hasta("rechazada", v => v.llamada === "" && v.aviso === "Ha rechazado la llamada");
   await ana.formulario("abrir:servidores", { nombre: "Los Pixeles" }, "servidor-crear");
   await ana.hasta("crea servidor", v => v.servidores.length === 1 && v.lista.includes("general") && v.titulo === "general");
-  await ana.hasta("el bot está dentro", v => v.miembros.some(m => m.startsWith("Bot de Respawn")));
+  await ana.hasta("el bot está dentro", v => v.miembros.some(m => m.startsWith("RespawnIA")));
   await ana.formulario("abrir:invitar", { usos: "1" }, "invitar");
   const e = await ana.hasta("enlace de invitación", v => v.campos.some(c => c.includes("?invitacion="))); const enlace = e.campos.find(c => c.includes("?invitacion=")).split("|")[3];
   await bru.formulario("abrir:servidores", { enlace }, "unirse");
@@ -109,13 +109,20 @@ class App {
   await ana.di("mensaje archivo toma"); await ana.hasta("descarga", v => v.aviso === "Guardado en Descargas: nota.txt"); ver("contenido intacto", fs.readFileSync(path.join(ana.datos, "Downloads/nota.txt"), "utf8") === "hola");
   await ana.di("grabar"); await ana.hasta("grabando", v => v.grabando); await espera(1200); await ana.di("grabar"); await ana.hasta("nota lista", v => !v.grabando && v.adjuntos === "nota-de-voz.ogg"); await ana.di("enviar ");
   await bru.hasta("llega la nota de voz", v => v.mensajes.at(-1).includes("▶ nota-de-voz.ogg")); const nota1 = (await sql("select id from public.messages where file_name='nota-de-voz.ogg'"))[0].id;
-  await bru.di("oir nota-de-voz"); await bru.hasta("se reproduce", v => v.mensajes.at(-1).includes("⏹")); await bru.hasta("y termina", v => v.mensajes.at(-1).includes("▶"));
+  await bru.hasta("la nota enseña su duración", v => /^0:0\d$/.test(v.duraciones[0])); await bru.foto("14-nota");
+  await bru.di("oir nota-de-voz"); await bru.hasta("se reproduce", v => v.nota.startsWith("true|0.")); await bru.di("oir nota-de-voz"); await bru.hasta("se pausa", v => v.nota.startsWith("false|0.")); await bru.di("saltar 0.6"); await bru.hasta("salta a un punto", v => +v.nota.split("|")[1] >= 0.6); await bru.hasta("y termina", v => v.nota === "false|0.00|0:00", 6000);
   await ana.formulario("abrir:chat", { busca: "respue" }, "buscar-mensajes"); await ana.hasta("buscador", v => v.campos.some(c => c.includes("respuesta")) && !v.campos.some(c => c.includes("toma")));
   await ana.di("pulsar fijar:" + nota1); await espera(300); await ana.di("pulsar fijados"); await ana.hasta("fijados", v => v.dialogoTitulo === "Mensajes fijados" && v.campos.length === 1 && v.campos[0].includes("ana"));
   await ana.di("tema " + icono); await ana.hasta("imagen de fondo", v => v.conFondo); await ana.di("cerrar"); await espera(200); await ana.foto("8-fondo");
   await ana.di("pulsar abrir:tema"); await ana.hasta("personalizar", v => v.dialogoTitulo === "Personalizar"); await ana.foto("9-personalizar"); await ana.di("pulsar fondo-quitar"); await ana.hasta("quitar fondo", v => !v.conFondo);
-  { const n = (await (await ana.di("pulsar abrir:tema"), ana.hasta("lista de temas", v => v.dialogo))).temas.indexOf("Claro"); await ana.di("campo tema=" + n); await ana.di("pulsar tema-guardar"); await espera(400); await ana.foto("10-claro"); await ana.di("pulsar abrir:tema"); await espera(200); await ana.di("campo tema=1"); await ana.di("pulsar tema-guardar"); }
+  const elige = async t => { await ana.di("pulsar abrir:tema"); const v = await ana.hasta("tema " + t, v => v.temas?.length > 10); await ana.di("pulsar tema-poner:" + v.temas.indexOf(t) / 5); await espera(400); };
+  await elige("Claro"); await ana.di("cerrar"); await ana.foto("10-claro"); await ana.di("tema " + icono); await espera(500); await ana.di("pulsar fondo-colores"); await ana.hasta("colores de la imagen", v => v.campos.some(c => c.startsWith("temas") && c.includes("Mi imagen"))); await ana.di("campo borroso=8"); await ana.di("campo compacto=1"); await ana.di("pulsar tema-guardar"); await espera(400); await ana.foto("15-personalizar"); await ana.di("cerrar"); await ana.foto("16-fondo"); await ana.di("pulsar tema-original"); await ana.hasta("volver al original", v => !v.conFondo); await ana.di("cerrar");
+  await ana.di("retrato avatar " + icono); await ana.hasta("foto de perfil", v => /avatar-\d+\.\w+\|36$/.test(v.miCara), 6000); await ana.di("retrato portada " + icono); await espera(900); ver("portada guardada", /portada/.test((await sql("select banner_path p from public.profiles where username='ana'"))[0].p));
+  await ana.di("campo marco=1"); await ana.foto("17-perfil"); await ana.di("pulsar yo-guardar"); await espera(400); ver("marco guardado", (await sql("select frame f from public.profiles where username='ana'"))[0].f === "neon");
+  await ana.di("retrato servidor " + icono); await ana.hasta("icono del servidor", v => /servidor-/.test(v.iconoServidor)); await espera(500); await ana.di("cerrar"); await espera(300); await ana.foto("18-fotos");
+  await ana.di("pulsar foto-quitar:avatar"); await ana.hasta("quitar la foto", v => v.miCara === "|0"); await ana.di("cerrar");
   await ana.foto("3-chat"); await ana.di("talla 400 760"); await espera(200); await ana.foto("4-movil"); await ana.di("talla 1180 760");
+  await ana.hasta("se quita el aviso", v => !v.aviso, 9000);
   for (const p of ["General", "Canales", "Rangos", "Miembros", "Bot", "Bots", "Registro", "Baneados"]) { await ana.di("pulsar ajustes:" + p); await espera(250); const v = await ana.ver(); ver("ajustes: " + p, v.dialogo && v.dialogoTitulo.includes("Los Pixeles") && v.campos.length > 0 && (!v.aviso || v.aviso.startsWith("Guardado en")), v.aviso); if (["General", "Bot"].includes(p)) await ana.foto("5-" + p); }
   await ana.di("cerrar");
 

@@ -1,6 +1,7 @@
 #![allow(clippy::unit_arg)]
 
 mod archivos;
+mod caras;
 mod datos;
 mod estado;
 mod llamadas;
@@ -50,7 +51,7 @@ impl Bus {
             f.clear();
             for c in campos {
                 let v = match c.tipo.as_str() {
-                    "texto" | "area" => c.valor.to_string(),
+                    "texto" | "area" | "color" | "barra" => c.valor.to_string(),
                     "casilla" => if c.marcado { "1" } else { "0" }.into(),
                     "lista" => c.indice.to_string(),
                     _ => continue,
@@ -92,7 +93,12 @@ fn motor(bus: Bus, mut acciones: tokio::sync::mpsc::UnboundedReceiver<Accion>, f
                 a = acciones.recv() => match a { Some(a) => app.accion(a).await, None => return },
                 Some(s) = sucesos.recv() => app.suceso(s).await,
                 Some(a) = voces.recv() => app.voz(a),
-                _ = fino.tick(), if app.llamada.is_some() || app.entrante.is_some() => app.latido_llamada().await,
+                _ = fino.tick(), if app.llamada.is_some() || app.entrante.is_some() || app.sonando.is_some() => {
+                    app.latido_nota();
+                    if app.llamada.is_some() || app.entrante.is_some() {
+                        app.latido_llamada().await;
+                    }
+                }
                 _ = reloj.tick() => app.latido().await,
             }
         }
@@ -119,6 +125,10 @@ fn conectar(v: &Ventana, bus: &Bus) {
     d.on_enviar(move |t| b.enviar(Accion::Enviar(t.into())));
     let b = bus.clone();
     d.on_escribiendo_yo(move || b.enviar(Accion::Escribiendo));
+    let b = bus.clone();
+    d.on_saltar(move |i, p| b.enviar(Accion::Saltar(i.parse().unwrap_or(0), p)));
+    d.on_tono(|t| temas::rgb(&t).map_or(slint::Color::default(), |c| slint::Color::from_rgb_u8(c[0], c[1], c[2])));
+    caras::conectar(&d, bus);
     let b = bus.clone();
     d.on_llamada(move |a| b.enviar(Accion::Llamada(a.into())));
     let b = bus.clone();

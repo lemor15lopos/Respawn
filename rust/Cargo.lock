@@ -3488,7 +3488,7 @@ dependencies = [
 
 [[package]]
 name = "nucleo"
-version = "4.0.0"
+version = "4.1.0"
 dependencies = [
  "futures-util",
  "reqwest",
@@ -4796,7 +4796,7 @@ dependencies = [
 
 [[package]]
 name = "respawn"
-version = "4.0.0"
+version = "4.1.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -4822,7 +4822,7 @@ dependencies = [
 
 [[package]]
 name = "respawn_movil"
-version = "4.0.0"
+version = "4.1.0"
 dependencies = [
  "respawn",
  "slint",

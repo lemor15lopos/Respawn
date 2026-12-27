@@ -10,8 +10,15 @@ pub struct Perfil {
     pub bio: String,
     pub status: String,
     pub is_bot: bool,
+    pub avatar_path: Option<String>,
+    pub banner_path: Option<String>,
+    pub banner_color: String,
+    pub frame: String,
 }
 impl Perfil {
+    pub fn cara(&self) -> &str {
+        self.avatar_path.as_deref().unwrap_or("")
+    }
     pub fn nombre(&self) -> &str {
         if self.display_name.is_empty() { &self.username } else { &self.display_name }
     }
@@ -35,6 +42,8 @@ pub struct Servidor {
     pub owner: String,
     #[serde(default)]
     pub description: String,
+    #[serde(default)]
+    pub icon_path: Option<String>,
     #[serde(default = "si")]
     pub invites_open: bool,
 }
@@ -216,7 +225,7 @@ pub fn partir(c: &str) -> (Option<i64>, &str) {
 pub fn resumen(m: &Mensaje) -> String {
     let t = partir(&m.content).1.split("||").enumerate().map(|(i, x)| if i % 2 == 1 { "▒▒▒" } else { x }).collect::<String>();
     let t = t.split_whitespace().collect::<Vec<_>>().join(" ");
-    if t.is_empty() { format!("📎 {}", m.file_name.as_deref().unwrap_or("Archivo")) } else { t.chars().take(140).collect() }
+    if t.is_empty() && m.es_nota() { "🎤 Nota de voz".into() } else if t.is_empty() { format!("📎 {}", m.file_name.as_deref().unwrap_or("Archivo")) } else { t.chars().take(140).collect() }
 }
 pub fn citar(m: &Mensaje, usuario: &str) -> String {
     let r: String = resumen(m).replace('@', "").chars().take(50).collect();
