@@ -133,7 +133,7 @@ function fuera(l,ses){
 /* ---------- conexión con cada persona ---------- */
 function crearPar(l,ses,uid){
   const pc=new RTCPeerConnection({iceServers:ICE});
-  const p={ses,uid,pc,educado:l.ses<ses,ofreciendo:false,ignora:false,listo:false,intento:Date.now(),flujos:new Map(),audios:new Map(),cand:[],cola:Promise.resolve()};
+  const p={ses,uid,pc,educado:l.ses<ses,ofreciendo:false,ignora:false,listo:false,intento:Date.now(),espera:[],flujos:new Map(),audios:new Map(),cand:[],cola:Promise.resolve()};
   l.pares.set(ses,p);
   // Solo uno de los dos empieza. Si ambos ofrecen a la vez, Chrome anula una oferta y a veces deja de buscar conexión
   if(!p.educado){ if(!l.voz) pc.addTransceiver("audio",{direction:"recvonly"}); ponerPistas(l,p); }
@@ -186,7 +186,8 @@ function recibir(l,x){
       await pc.setRemoteDescription(x.desc);
       if(x.desc.type==="offer"){ ponerPistas(l,p); await pc.setLocalDescription(); enviar(l,p,{desc:{type:pc.localDescription.type,sdp:pc.localDescription.sdp}}); }
     }
-    for(const c of x.cand||[]) try{ await pc.addIceCandidate(c); }catch(e){ if(!p.ignora) console.warn("candidato",e); }
+    p.espera.push(...(x.cand||[])); if(!pc.remoteDescription) return; // si llegan antes que la oferta, se guardan
+    for(const c of p.espera.splice(0)) try{ await pc.addIceCandidate(c); }catch(e){ if(!p.ignora) console.warn("candidato",e); }
   }).catch(e=>console.warn("señal",e));
 }
 

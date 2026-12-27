@@ -38,7 +38,7 @@ function cartel(d){
   const cara=el("span",{className:"placa grande",textContent:d.s.icon_path?"":d.s.name.slice(0,2).toUpperCase()}), n=d.miembros.length, en=d.miembros.filter(m=>app.enLinea.has(m.user_id)).length;
   if(d.s.icon_path) cara.style.backgroundImage=`url("${publica(d.s.icon_path)}")`;
   return el("div",{className:"cartel"},cara,el("div",{className:"cartel-texto"},el("h2",{className:"corto",textContent:d.s.name}),el("small",{textContent:`${en} en línea de ${n}`})),
-    botonIcono("invitar","Copiar código de invitación",async()=>{ try{ await navigator.clipboard.writeText(d.s.invite); avisar("Código copiado: "+d.s.invite); }catch{ avisar("Código de invitación: "+d.s.invite); } }),
+    botonIcono("invitar","Invitar a gente",()=>app.invitar(d.s)),
     botonIcono("ajustes","Ajustes del servidor",()=>ajustes(d.s.id)));
 }
 async function lista(id,elegir){
@@ -78,9 +78,11 @@ async function alAbrir(id){
   const d=c?.server_id ? await reciente(c.server_id) : null;
   if(app.canal()!==id) return;
   abierto=d;
-  const puedeEscribir=!c?.readonly || !!d?.puede("messages");
+  const amigo=!c || c.server_id || await app.esAmigo(c.dm_a===app.yo().id?c.dm_b:c.dm_a).catch(()=>true);
+  if(app.canal()!==id) return;
+  const puedeEscribir=amigo && (!c?.readonly || !!d?.puede("messages"));
   $("#texto").disabled=!puedeEscribir;
-  $("#texto").placeholder=puedeEscribir?"Mensaje…":"Canal de solo lectura";
+  $("#texto").placeholder=puedeEscribir?"Mensaje…":amigo?"Canal de solo lectura":"Ya no sois amigos: no podéis escribiros";
   $("#tema-canal").textContent=c?.topic||"";
   $("#ver-miembros").hidden=!d; $("#ver-fijados").hidden=!d;
   $("#miembros").hidden=!d || !matchMedia("(min-width:1000px)").matches || guardado.leer("miembros",true)===false;
@@ -149,14 +151,12 @@ async function ajustes(id,pestana="General"){
   const nodos=[el("div",{className:"pestanas"},...pestanas.map(p=>boton(p,()=>ir(p),p===pestana?"":"sec")))];
 
   if(pestana==="General"){
-    const codigo=el("input",{value:d.s.invite,readOnly:true});
-    nodos.push(campo("Código de invitación",codigo),
-      boton("Copiar código",async()=>{ codigo.select(); try{await navigator.clipboard.writeText(codigo.value)}catch{} }));
+    nodos.push(boton("Invitar con un enlace",()=>app.invitar(d.s)));
     if(d.puede("server")){
       const n=entrada(d.s.name,40), desc=entrada(d.s.description,200), cara=el("span",{className:"ava cambiable",title:"Cambiar icono",textContent:d.s.name.slice(0,2).toUpperCase()}); let foto=null;
       if(d.s.icon_path){ cara.style.backgroundImage=`url("${publica(d.s.icon_path)}")`; cara.textContent=""; }
       const cambiar=async()=>{ const f=await app.elegirFoto("servidor"); if(f){ foto=f; cara.textContent=""; cara.style.backgroundImage=`url("${URL.createObjectURL(f)}")`; } }; cara.onclick=cambiar;
-      nodos.push(boton("Generar código nuevo",async()=>{ ok(await db.rpc("new_invite",{s:id})); listo(); }),
+      nodos.push(boton("Anular el enlace permanente",async()=>{ ok(await db.rpc("new_invite",{s:id})); listo(); }),
         campo("Nombre",n),campo("Descripción",desc),el("div",{className:"fila"},cara,boton("Cambiar icono",cambiar)),
         boton("Guardar",async()=>{
           try{
