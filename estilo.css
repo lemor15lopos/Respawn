@@ -1,87 +1,113 @@
-:root{--fondo:#0d0f17;--fondo2:#141826;--panel:#1b2033;--texto:#eef0ff;--suave:#8b91b3;--acento:#7c5cff;--acento2:#00e5c3;--radio:12px;--fuente:system-ui,sans-serif;--imagen:none}
-*{box-sizing:border-box;margin:0}
-[hidden]{display:none!important}
-body{font:15px var(--fuente);color:var(--texto);background:var(--fondo);height:100dvh;overflow:hidden}
-input,button,select,textarea{font:inherit;color:inherit;border:0;border-radius:var(--radio);padding:10px 14px}
-input,select,textarea{background:var(--fondo);border:1px solid var(--panel);width:100%}
-input[type=color]{height:42px;padding:4px}
-button{background:linear-gradient(135deg,var(--acento),var(--acento2));cursor:pointer;font-weight:700;color:#fff;text-shadow:0 1px 2px #0008}
-button:hover{filter:brightness(1.15)}
-.sec{background:var(--panel)}
-:focus-visible{outline:2px solid var(--acento2)}
-.tarjeta{max-width:360px;margin:8dvh auto;padding:28px;background:var(--fondo2);border-radius:var(--radio);display:grid;gap:12px;text-align:center;box-shadow:0 0 50px color-mix(in srgb,var(--acento) 40%,transparent)}
-h1{letter-spacing:6px;color:var(--acento2)}
-#app{display:grid;grid-template-columns:72px 240px 1fr;height:100dvh}
-#rail{background:var(--fondo);display:flex;flex-direction:column;align-items:center;gap:10px;padding:12px 0;overflow-y:auto}
-#rail button{width:48px;height:48px;flex:none;padding:0}
-#lista{background:var(--fondo2);padding:12px;overflow-y:auto;display:flex;flex-direction:column;gap:6px}
-#lista button{text-align:left}
-#lista button.activo{box-shadow:inset 3px 0 var(--acento2)}
-#lista h3{font-size:11px;text-transform:uppercase;color:var(--suave);margin-top:10px}
-.fila{display:flex;gap:6px}.fila>:first-child{flex:1}
-main{display:flex;flex-direction:column;min-width:0;min-height:0;background:var(--imagen) center/cover,var(--fondo)}
-header{padding:12px;background:var(--fondo2);display:flex;gap:10px;align-items:center}
-#menu{display:none}
-#mensajes{flex:1;overflow-y:auto;list-style:none;padding:14px;display:flex;flex-direction:column;gap:8px}
-#mensajes li{background:var(--fondo2);border-radius:var(--radio);padding:8px 12px;max-width:min(80%,640px);align-self:flex-start;overflow-wrap:anywhere;white-space:pre-wrap}
-#mensajes li.mio{align-self:flex-end;background:var(--panel)}
-#mensajes small{display:block;color:var(--suave);font-weight:700}
-body.compacto #mensajes{gap:2px}body.compacto #mensajes li{padding:3px 8px;max-width:100%;align-self:stretch;background:none}
-#enviar{display:flex;gap:8px;padding:12px;padding-bottom:max(12px,env(safe-area-inset-bottom))}
-dialog{background:var(--fondo2);color:var(--texto);border:1px solid var(--acento);border-radius:var(--radio);padding:20px;margin:auto;width:min(92vw,380px);max-height:90dvh}
-dialog form{display:grid;gap:10px}
-dialog label{display:grid;gap:4px;color:var(--suave);font-size:13px}
-.colores{gap:8px;display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px}
-@media(max-width:700px){
-  #app{grid-template-columns:64px 1fr}
-  #menu{display:block}
-  main{grid-column:1/-1;grid-row:1}
-  #rail,#lista{display:none;grid-row:1}
-  #app.abierto main{display:none}
-  #app.abierto #rail{display:flex}
-  #app.abierto #lista{display:flex}
-}
+-- Ejecutar UNA vez en Supabase > SQL Editor
+create table public.profiles(
+  id uuid primary key references auth.users on delete cascade,
+  username text unique not null check (username ~ '^[a-z0-9_]{3,20}$'),
+  color text not null default '#7c5cff' check (color ~ '^#[0-9a-fA-F]{6}$'),
+  bio text not null default '' check (char_length(bio) <= 80)
+);
+create table public.friendships(
+  id bigint generated always as identity primary key,
+  requester uuid not null references public.profiles on delete cascade,
+  addressee uuid not null references public.profiles on delete cascade,
+  accepted boolean not null default false,
+  check (requester <> addressee)
+);
+create unique index friendship_pair on public.friendships(least(requester,addressee), greatest(requester,addressee));
+create table public.servers(
+  id uuid primary key default gen_random_uuid(),
+  name text not null check (char_length(name) between 1 and 40),
+  owner uuid not null references public.profiles on delete cascade,
+  invite text not null unique default substr(replace(gen_random_uuid()::text,'-',''),1,10)
+);
+create table public.members(
+  server_id uuid references public.servers on delete cascade,
+  user_id uuid references public.profiles on delete cascade,
+  primary key(server_id,user_id)
+);
+create table public.channels(
+  id uuid primary key default gen_random_uuid(),
+  server_id uuid references public.servers on delete cascade,
+  name text not null check (char_length(name) between 1 and 30),
+  dm_a uuid references public.profiles on delete cascade,
+  dm_b uuid references public.profiles on delete cascade,
+  unique(dm_a,dm_b),
+  check ((server_id is not null and dm_a is null and dm_b is null) or (server_id is null and dm_a < dm_b))
+);
+create table public.messages(
+  id bigint generated always as identity primary key,
+  channel_id uuid not null references public.channels on delete cascade,
+  user_id uuid not null default auth.uid() references public.profiles on delete cascade,
+  content text not null check (char_length(content) between 1 and 2000),
+  created_at timestamptz not null default now()
+);
+create index on public.messages(channel_id,id desc);
 
-/* 2.0 */
-#enviar{gap:6px;align-items:flex-end}
-#enviar button{padding:10px 12px}
-#texto{resize:none;max-height:130px;min-width:0}
-#enviar button.grabando{background:#e5243f;animation:pulso 1s infinite}
-@keyframes pulso{50%{opacity:.55}}
-header small{color:var(--suave);margin-left:auto}
-#mensajes li{display:flex;gap:10px;background:none;padding:2px 0;max-width:100%;align-self:stretch;animation:entra .15s ease-out}
-#mensajes li.mio{align-self:stretch;background:none}
-@keyframes entra{from{opacity:0;transform:translateY(6px)}}
-.cuerpo{background:var(--fondo2);border-radius:var(--radio);padding:8px 12px;min-width:0;max-width:min(100%,640px)}
-li.mio .cuerpo{background:var(--panel)}
-body.compacto #mensajes li{padding:1px 0}
-body.compacto .cuerpo{background:none;padding:0}
-body.compacto #mensajes .ava{--t:24px}
-.cuerpo img,.cuerpo video{display:block;max-width:100%;max-height:320px;border-radius:var(--radio);margin-top:6px}
-.cuerpo audio{display:block;margin-top:6px;max-width:100%}
-.cuerpo a{color:var(--acento2)}
-.acciones{display:inline-flex;gap:2px;margin-left:8px;opacity:0}
-li:hover .acciones,li:focus-within .acciones{opacity:1}
-@media(hover:none){.acciones{opacity:.6}}
-.acciones button{background:none;padding:0 4px;font-size:12px}
-.ava{--t:38px;width:var(--t);height:var(--t);flex:none;border-radius:50%;display:inline-grid;place-items:center;background:var(--panel) center/cover;font-weight:800;font-size:calc(var(--t)*.42);position:relative;cursor:pointer}
-.ava.neon{box-shadow:0 0 0 2px var(--acento2),0 0 12px var(--acento2)}
-.ava.fuego{box-shadow:0 0 0 2px #ff5a1f,0 0 14px #ffb000}
-.ava.arcoiris{box-shadow:0 0 0 2px #ff2d75,0 0 0 4px #ffd000,0 0 0 6px #00d4ff}
-.ava i{position:absolute;right:-1px;bottom:-1px;width:28%;height:28%;border-radius:50%;background:#6b7280;border:2px solid var(--fondo2)}
-.ava i.online{background:#22c55e}.ava i.ausente{background:#f5b301}.ava i.ocupado{background:#ef4444}
-#lista button.persona{display:flex;gap:10px;align-items:center}
-.persona .ava{--t:30px}
-.globo{background:#e5243f;border-radius:99px;padding:0 7px;font-size:11px;margin-left:auto}
-#rail button{position:relative}
-.yo{display:flex;gap:10px;align-items:center;margin-top:auto;padding:8px;background:var(--fondo);border-radius:var(--radio);cursor:pointer}
-.yo small{display:block;color:var(--suave)}
-.portada{height:100px;border-radius:var(--radio);background-size:cover;background-position:center}
-.portada+.ava{--t:76px;margin:-48px 0 0 12px;border:4px solid var(--fondo2)}
-#emojis{display:flex;flex-wrap:wrap;gap:2px;padding:6px 12px;background:var(--fondo2)}
-#emojis button{background:none;font-size:22px;padding:4px}
-#pendientes{display:flex;flex-wrap:wrap;gap:6px;padding:0 12px}
-#pendientes:not(:empty){padding-top:8px}
-#mensajes.soltar{outline:3px dashed var(--acento2);outline-offset:-8px}
-dialog::backdrop{background:#000a;backdrop-filter:blur(3px)}
-@media(max-width:700px){#captura{display:none}}
+create function public.on_signup() returns trigger language plpgsql security definer set search_path='' as $$
+begin
+  insert into public.profiles(id,username) values(new.id, lower(new.raw_user_meta_data->>'username'));
+  return new;
+end $$;
+create trigger on_signup after insert on auth.users for each row execute function public.on_signup();
+
+create function public.is_member(s uuid) returns boolean language sql security definer stable set search_path='' as
+$$ select exists(select 1 from public.members where server_id=s and user_id=auth.uid()) $$;
+create function public.can_see(c uuid) returns boolean language sql security definer stable set search_path='' as
+$$ select exists(select 1 from public.channels ch where ch.id=c and
+   (auth.uid() in (ch.dm_a,ch.dm_b) or public.is_member(ch.server_id))) $$;
+
+create function public.create_server(n text) returns uuid language plpgsql security definer set search_path='' as $$
+declare s uuid;
+begin
+  if auth.uid() is null then raise exception 'sin sesión'; end if;
+  insert into public.servers(name,owner) values(n,auth.uid()) returning id into s;
+  insert into public.members values(s,auth.uid());
+  insert into public.channels(server_id,name) values(s,'general');
+  return s;
+end $$;
+create function public.join_server(code text) returns uuid language plpgsql security definer set search_path='' as $$
+declare s uuid;
+begin
+  if auth.uid() is null then raise exception 'sin sesión'; end if;
+  select id into s from public.servers where invite=code;
+  if s is null then raise exception 'Código no válido'; end if;
+  insert into public.members values(s,auth.uid()) on conflict do nothing;
+  return s;
+end $$;
+create function public.open_dm(friend uuid) returns uuid language plpgsql security definer set search_path='' as $$
+declare a uuid := least(auth.uid(),friend); b uuid := greatest(auth.uid(),friend); c uuid;
+begin
+  if not exists(select 1 from public.friendships where accepted and
+     ((requester=auth.uid() and addressee=friend) or (addressee=auth.uid() and requester=friend)))
+  then raise exception 'Aún no sois amigos'; end if;
+  insert into public.channels(name,dm_a,dm_b) values('dm',a,b) on conflict (dm_a,dm_b) do nothing;
+  select id into c from public.channels where dm_a=a and dm_b=b;
+  return c;
+end $$;
+
+alter table public.profiles enable row level security;
+alter table public.friendships enable row level security;
+alter table public.servers enable row level security;
+alter table public.members enable row level security;
+alter table public.channels enable row level security;
+alter table public.messages enable row level security;
+
+create policy p1 on public.profiles for select to authenticated using (true);
+create policy p2 on public.profiles for update to authenticated using (id=auth.uid()) with check (id=auth.uid());
+create policy f1 on public.friendships for select to authenticated using (auth.uid() in (requester,addressee));
+create policy f2 on public.friendships for insert to authenticated with check (requester=auth.uid() and not accepted);
+create policy f3 on public.friendships for update to authenticated using (addressee=auth.uid()) with check (addressee=auth.uid());
+create policy f4 on public.friendships for delete to authenticated using (auth.uid() in (requester,addressee));
+-- el destinatario solo puede cambiar "accepted"
+revoke update on public.friendships from authenticated, anon;
+grant update(accepted) on public.friendships to authenticated;
+create policy s1 on public.servers for select to authenticated using (public.is_member(id));
+create policy m1 on public.members for select to authenticated using (public.is_member(server_id));
+create policy m2 on public.members for delete to authenticated using (user_id=auth.uid());
+create policy c1 on public.channels for select to authenticated using (auth.uid() in (dm_a,dm_b) or public.is_member(server_id));
+create policy c2 on public.channels for insert to authenticated with check
+  (dm_a is null and exists(select 1 from public.servers s where s.id=server_id and s.owner=auth.uid()));
+create policy x1 on public.messages for select to authenticated using (public.can_see(channel_id));
+create policy x2 on public.messages for insert to authenticated with check (user_id=auth.uid() and public.can_see(channel_id));
+create policy x3 on public.messages for delete to authenticated using (user_id=auth.uid());
+
+alter publication supabase_realtime add table public.messages, public.friendships;
