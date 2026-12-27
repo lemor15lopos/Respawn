@@ -271,7 +271,7 @@ async function entrar(){
   await ponerAlDia();
   vivo=db.channel("vivo",{config:{presence:{key:yo.id}}});
   vivo.on("presence",{event:"sync"},()=>{
-      enLinea.clear(); enVoz.clear();
+      enLinea.clear(); enVoz.clear(); enLinea.set(BOT,"online");
       for(const [id,x] of Object.entries(vivo.presenceState())){
         enLinea.set(id,x.at(-1).estado);
         for(const v of new Set(x.map(y=>y.voz).filter(Boolean))) enVoz.set(v,[...(enVoz.get(v)||[]),id]);

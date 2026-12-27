@@ -2213,6 +2213,7 @@ impl App {
             },
             Suceso::Presencia { canal, estado } if canal == "vivo" => {
                 self.linea.clear();
+                self.linea.insert(BOT.into(), "online".into());
                 self.hablan.clear();
                 self.entran(&estado);
                 self.pintar_lateral();
