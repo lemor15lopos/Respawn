@@ -1,9 +1,11 @@
 const $ = s => document.querySelector(s);
-// Todo el texto de usuarios se inserta como texto, nunca como HTML (evita inyecciones)
+// El texto de los usuarios se inserta siempre como texto, nunca como HTML
 function el(tag, props={}, ...hijos){ const e=Object.assign(document.createElement(tag),props); e.append(...hijos); return e; }
 const boton = (txt, fn, cls="sec") => el("button",{type:"button",textContent:txt,className:cls,onclick:fn});
+const MAX = 50*1024*1024;
+const ESTADOS = {online:"En línea",ausente:"Ausente",ocupado:"Ocupado",invisible:"Invisible"};
 
-if(!window.supabase || CONFIG.url.includes("SU-PROYECTO")){
+if(!window.supabase || !window.CONFIG || CONFIG.url.includes("SU-PROYECTO")){
   $("#login").hidden=false;
   $("#aviso").textContent = window.supabase ? "Falta configurar config.js (ver LEEME.md)" : "Sin conexión";
   $("#login").onsubmit = e=>e.preventDefault();
@@ -11,9 +13,87 @@ if(!window.supabase || CONFIG.url.includes("SU-PROYECTO")){
 
 function iniciar(){
 const db = supabase.createClient(CONFIG.url, CONFIG.key);
-let yo, canal=null, vista="amigos", perfiles=new Map();
-const ok = r => { if(r.error){ alert(r.error.message); throw r.error; } return r.data; };
+let yo, canal=null, vista="amigos", vivo, sala=null, turno=0, pendientes=[], grabadora=null;
+const perfiles=new Map(), enLinea=new Map(), sinLeer=new Map(), mensajes=new Map();
+const ok = r => { if(r.error){ avisar(r.error.message); throw r.error; } return r.data; };
+const nombre = p => p ? (p.display_name||p.username) : "?";
+const publica = ruta => db.storage.from("perfiles").getPublicUrl(ruta).data.publicUrl;
 
+/* ---------- ventanas ---------- */
+function dialogo(titulo,...nodos){
+  $("#dlg").replaceChildren(el("form",{onsubmit:e=>e.preventDefault()},el("h2",{textContent:titulo}),...nodos,boton("Cerrar",()=>$("#dlg").close())));
+  if(!$("#dlg").open) $("#dlg").showModal();
+}
+const avisar = t => dialogo("Aviso",el("p",{textContent:t}));
+function pedir(titulo,valor="",max=40){
+  return new Promise(res=>{
+    const i=el("input",{value:valor,maxLength:max});
+    let dado=null;
+    const listo=()=>{dado=i.value.trim()||null;$("#dlg").close()};
+    i.onkeydown=e=>{if(e.key==="Enter"){e.preventDefault();listo()}};
+    $("#dlg").addEventListener("close",()=>res(dado),{once:true});
+    dialogo(titulo,i,boton("Aceptar",listo,"")); i.focus(); i.select();
+  });
+}
+
+/* ---------- perfiles ---------- */
+function avatar(p,conEstado){
+  const a=el("span",{className:"ava "+(p.frame||"")});
+  if(p.avatar_path) a.style.backgroundImage=`url("${publica(p.avatar_path)}")`;
+  else { a.textContent=nombre(p)[0].toUpperCase(); a.style.color=p.color; }
+  if(conEstado) a.append(el("i",{className:enLinea.get(p.id)||""}));
+  return a;
+}
+function portada(p){
+  const d=el("div",{className:"portada"}); d.style.backgroundColor=p.banner_color;
+  if(p.banner_path) d.style.backgroundImage=`url("${publica(p.banner_path)}")`;
+  return d;
+}
+async function cargarPerfiles(ids,refrescar){
+  const faltan=[...new Set(ids)].filter(i=>refrescar||!perfiles.has(i));
+  if(faltan.length) ok(await db.from("profiles").select().in("id",faltan)).forEach(p=>perfiles.set(p.id,p));
+}
+async function verPerfil(id){
+  if(id===yo.id) return editarPerfil();
+  await cargarPerfiles([id],true);
+  const p=perfiles.get(id), n=el("h3",{textContent:nombre(p)}); n.style.color=p.color;
+  dialogo("Perfil",portada(p),avatar(p,true),n,
+    el("small",{textContent:`@${p.username} · ${ESTADOS[enLinea.get(id)]||"Desconectado"}`}),el("p",{textContent:p.bio}));
+}
+async function subirImagen(f,tipo){
+  if(!f) return null;
+  if(!/^image\/(png|jpeg|gif|webp)$/.test(f.type) || f.size>3*1024*1024){ throw new Error("Imagen PNG, JPG, GIF o WEBP de 3 MB como máximo"); }
+  const ruta=`${yo.id}/${tipo}-${Date.now()}.${f.type.split("/")[1]}`;
+  const r=await db.storage.from("perfiles").upload(ruta,f,{contentType:f.type}); if(r.error) throw r.error;
+  return ruta;
+}
+function editarPerfil(){
+  const campo=(t,n)=>el("label",{},t,n);
+  const mote=el("input",{value:yo.display_name||"",maxLength:30,placeholder:yo.username});
+  const bio=el("textarea",{value:yo.bio,maxLength:200,rows:3});
+  const color=el("input",{type:"color",value:yo.color}), fondo=el("input",{type:"color",value:yo.banner_color});
+  const opciones=(obj,sel)=>el("select",{},...Object.entries(obj).map(([v,t])=>el("option",{value:v,textContent:t,selected:v===sel})));
+  const estado=opciones(ESTADOS,yo.status);
+  const marco=opciones({ninguno:"Sin marco",neon:"Neón",fuego:"Fuego",arcoiris:"Arcoíris"},yo.frame);
+  const foto=el("input",{type:"file",accept:"image/*"}), tapa=el("input",{type:"file",accept:"image/*"});
+  const guardar=boton("Guardar perfil",async()=>{
+    guardar.disabled=true;
+    try{
+      const cambios={display_name:mote.value.trim(),bio:bio.value,color:color.value,banner_color:fondo.value,status:estado.value,frame:marco.value};
+      const a=await subirImagen(foto.files[0],"avatar"), b=await subirImagen(tapa.files[0],"portada");
+      if(a) cambios.avatar_path=a; if(b) cambios.banner_path=b;
+      const viejas=[a&&yo.avatar_path,b&&yo.banner_path].filter(Boolean);
+      Object.assign(yo,ok(await db.from("profiles").update(cambios).eq("id",yo.id).select().single()));
+      if(viejas.length) await db.storage.from("perfiles").remove(viejas);
+      anunciar(); $("#dlg").close(); pintarLista(); if(canal) repintar();
+    }catch(x){ avisar(x.message); }
+  },"");
+  dialogo("Tu perfil",portada(yo),avatar(yo),campo("Nombre visible",mote),campo("Sobre ti",bio),campo("Estado",estado),
+    campo("Foto de perfil",foto),campo("Portada",tapa),campo("Marco",marco),campo("Color del nombre",color),campo("Color de portada",fondo),
+    guardar,boton("Cerrar sesión",async()=>{await db.auth.signOut();location.reload()}));
+}
+
+/* ---------- entrada ---------- */
 $("#login").onsubmit = async e=>{
   e.preventDefault();
   const email=$("#email").value, password=$("#clave").value;
@@ -27,6 +107,7 @@ $("#login").onsubmit = async e=>{
   if(r.error) return $("#aviso").textContent=r.error.message;
   entrar();
 };
+function anunciar(){ if(yo.status==="invisible") vivo.untrack(); else vivo.track({estado:yo.status}); }
 
 async function entrar(){
   const {data:{session}} = await db.auth.getSession();
@@ -34,133 +115,268 @@ async function entrar(){
   yo = ok(await db.from("profiles").select().eq("id",session.user.id).single());
   perfiles.set(yo.id,yo);
   $("#login").hidden=true; $("#app").hidden=false; $("#app").classList.add("abierto");
-  db.channel("vivo")
-    .on("postgres_changes",{event:"INSERT",schema:"public",table:"messages"}, async p=>{
-      if(p.new.channel_id===canal){ await cargarPerfiles([p.new.user_id]); pintarMensaje(p.new); }
+  if(yo.status===undefined) avisar("Falta ejecutar mejoras.sql en Supabase (SQL Editor).");
+  vivo=db.channel("vivo",{config:{presence:{key:yo.id}}});
+  vivo.on("presence",{event:"sync"},()=>{
+      enLinea.clear();
+      for(const [id,x] of Object.entries(vivo.presenceState())) enLinea.set(id,x.at(-1).estado);
+      if(vista==="amigos") pintarLista();
     })
-    .on("postgres_changes",{event:"*",schema:"public",table:"friendships"}, ()=>{ if(vista==="amigos") pintarLista(); })
-    .subscribe();
+    .on("postgres_changes",{event:"INSERT",schema:"public",table:"messages"},p=>llega(p.new))
+    .on("postgres_changes",{event:"UPDATE",schema:"public",table:"messages"},p=>{ if(mensajes.has(p.new.id)) pintarMensaje(p.new); })
+    .on("postgres_changes",{event:"DELETE",schema:"public",table:"messages"},p=>quitar(p.old.id))
+    .on("postgres_changes",{event:"*",schema:"public",table:"friendships"},()=>{ if(vista==="amigos") pintarLista(); })
+    .subscribe(s=>{ if(s==="SUBSCRIBED") anunciar(); });
   pintarRail(); pintarLista();
 }
-
-async function cargarPerfiles(ids){
-  const faltan=[...new Set(ids)].filter(i=>!perfiles.has(i));
-  if(faltan.length) ok(await db.from("profiles").select().in("id",faltan)).forEach(p=>perfiles.set(p.id,p));
+async function llega(m){
+  if(m.channel_id===canal){ await cargarPerfiles([m.user_id]); pintarMensaje(m,true); }
+  else if(m.user_id!==yo.id){ sinLeer.set(m.channel_id,(sinLeer.get(m.channel_id)||0)+1); pintarLista(); }
+  if(m.user_id!==yo.id && document.hidden && window.Notification?.permission==="granted"){
+    await cargarPerfiles([m.user_id]);
+    try{ new Notification(nombre(perfiles.get(m.user_id)),{body:m.content||"📎 Archivo"}); }catch{}
+  }
 }
 
+/* ---------- barras laterales ---------- */
 async function pintarRail(){
   const servers = ok(await db.from("servers").select().order("name"));
   $("#rail").replaceChildren(
     boton("👥",()=>{vista="amigos";pintarLista()}),
     ...servers.map(s=>{const b=boton(s.name.slice(0,2).toUpperCase(),()=>{vista=s;pintarLista()}); b.title=s.name; return b;}),
-    boton("＋",dialogoServidor), boton("🎨",dialogoTema), boton("⚙",dialogoPerfil));
+    boton("＋",dialogoServidor), boton("🎨",dialogoTema),
+    boton("🔔",async()=>{ const p=await window.Notification?.requestPermission(); avisar(p==="granted"?"Avisos activados (con la app abierta)":"Avisos no permitidos en este navegador"); }));
 }
-
 async function pintarLista(){
-  const actual=vista, nodos=[];
+  const actual=vista, mio=++turno, nodos=[];
+  const elegir=(id,titulo,cls,...hijos)=>{
+    const b=el("button",{type:"button",className:cls+(canal===id?" activo":""),onclick:()=>abrir(id,titulo)},...hijos);
+    if(sinLeer.get(id)) b.append(el("span",{className:"globo",textContent:sinLeer.get(id)}));
+    return b;
+  };
   if(actual==="amigos"){
     const f = ok(await db.from("friendships").select());
     const otro = x => x.requester===yo.id ? x.addressee : x.requester;
-    await cargarPerfiles(f.map(otro));
-    nodos.push(el("h3",{textContent:"Tú: "+yo.username}), boton("➕ Añadir amigo",anadirAmigo,""));
+    await cargarPerfiles(f.map(otro),true);
+    nodos.push(el("h3",{textContent:"Amigos"}), boton("➕ Añadir amigo",anadirAmigo,""));
     for(const x of f){
       const p=perfiles.get(otro(x));
       if(x.accepted){
-        const b=boton("● "+p.username, async()=>abrir(ok(await db.rpc("open_dm",{friend:p.id})),"@"+p.username,b));
-        b.style.color=p.color; b.title=p.bio; nodos.push(b);
+        const n=el("span",{textContent:nombre(p)}); n.style.color=p.color;
+        const b=el("button",{type:"button",className:"sec persona",title:p.bio},avatar(p,true),n);
+        const dm=x.dm||(x.dm=ok(await db.rpc("open_dm",{friend:p.id})));
+        b.onclick=()=>abrir(dm,"@"+nombre(p)); if(canal===dm) b.classList.add("activo");
+        if(sinLeer.get(dm)) b.append(el("span",{className:"globo",textContent:sinLeer.get(dm)}));
+        b.firstChild.onclick=e=>{e.stopPropagation();verPerfil(p.id)};
+        nodos.push(b);
       } else if(x.addressee===yo.id){
         nodos.push(el("div",{className:"fila"},
-          boton("✔ "+p.username, async()=>{ok(await db.from("friendships").update({accepted:true}).eq("id",x.id));pintarLista()}),
+          boton("✔ "+nombre(p), async()=>{ok(await db.from("friendships").update({accepted:true}).eq("id",x.id));pintarLista()}),
           boton("✖", async()=>{ok(await db.from("friendships").delete().eq("id",x.id));pintarLista()})));
       } else nodos.push(el("small",{textContent:"Pendiente: "+p.username}));
     }
   } else {
     const ch = ok(await db.from("channels").select().eq("server_id",actual.id).order("name"));
     nodos.push(el("h3",{textContent:actual.name}),
-      boton("🔗 Copiar invitación",()=>prompt("Comparte este código:",actual.invite)));
-    for(const c of ch){ const b=boton("# "+c.name,()=>abrir(c.id,"# "+c.name,b)); nodos.push(b); }
-    if(actual.owner===yo.id) nodos.push(boton("＋ Canal",async()=>{
-      const name=prompt("Nombre del canal")?.trim(); if(!name) return;
-      ok(await db.from("channels").insert({server_id:actual.id,name})); pintarLista();
+      boton("🔗 Invitar",async()=>{ try{await navigator.clipboard.writeText(actual.invite)}catch{} dialogo("Código de invitación",el("input",{value:actual.invite,readOnly:true})); }));
+    for(const c of ch) nodos.push(elegir(c.id,"# "+c.name,"sec","# "+c.name));
+    const dueno=actual.owner===yo.id;
+    if(dueno) nodos.push(boton("＋ Canal",async()=>{
+      const n=await pedir("Nombre del canal","",30); if(!n) return;
+      ok(await db.from("channels").insert({server_id:actual.id,name:n})); pintarLista();
     },""));
+    nodos.push(boton(dueno?"Borrar servidor":"Salir del servidor",()=>dialogo("¿Seguro?",boton("Sí, continuar",async()=>{
+      ok(dueno ? await db.from("servers").delete().eq("id",actual.id)
+               : await db.from("members").delete().eq("server_id",actual.id).eq("user_id",yo.id));
+      $("#dlg").close(); vista="amigos"; cerrarChat(); pintarRail(); pintarLista();
+    },""))));
   }
-  if(actual===vista) $("#lista").replaceChildren(...nodos);
+  const n=el("b",{textContent:nombre(yo)}); n.style.color=yo.color;
+  const mia=el("div",{className:"yo",onclick:editarPerfil,title:"Editar perfil"},avatar(yo),el("div",{},n,el("small",{textContent:"⚙ "+(ESTADOS[yo.status]||"Perfil")})));
+  if(mio===turno) $("#lista").replaceChildren(...nodos,mia);
 }
-
 async function anadirAmigo(){
-  const n=prompt("Nombre de usuario de tu amigo")?.trim().toLowerCase(); if(!n) return;
+  const n=(await pedir("Usuario de tu amigo","",20))?.toLowerCase(); if(!n) return;
   const p=ok(await db.from("profiles").select().eq("username",n).maybeSingle());
-  if(!p || p.id===yo.id) return alert("No encontrado");
+  if(!p || p.id===yo.id) return avisar("No encontrado");
   const r=await db.from("friendships").insert({requester:yo.id,addressee:p.id});
-  if(r.error) return alert(r.error.code==="23505"?"Ya existe una solicitud":r.error.message);
+  if(r.error) return avisar(r.error.code==="23505"?"Ya existe una solicitud":r.error.message);
   pintarLista();
 }
+function dialogoServidor(){
+  dialogo("Servidores",
+    boton("Crear servidor",async()=>{const n=await pedir("Nombre del servidor"); if(n){ok(await db.rpc("create_server",{n}));pintarRail()}},""),
+    boton("Unirme con código",async()=>{const code=await pedir("Código de invitación"); if(code){ok(await db.rpc("join_server",{code}));pintarRail()}}));
+}
 
-async function abrir(id,titulo,b){
-  canal=id;
-  document.querySelectorAll("#lista .activo").forEach(x=>x.classList.remove("activo")); b.classList.add("activo");
-  $("#titulo").textContent=titulo; $("#texto").disabled=false; $("#app").classList.remove("abierto");
+/* ---------- chat ---------- */
+function cerrarChat(){
+  canal=null; mensajes.clear(); $("#mensajes").replaceChildren(); $("#titulo").textContent="Elige un chat"; $("#texto").disabled=true;
+  pendientes=[]; pintarPendientes(); if(sala) db.removeChannel(sala); sala=null; $("#escribiendo").textContent="";
+}
+async function abrir(id,titulo){
+  if(canal!==id){ cerrarChat(); canal=id;
+    let reloj;
+    sala=db.channel("sala:"+id).on("broadcast",{event:"escribe"},({payload})=>{
+      $("#escribiendo").textContent=payload.n+" está escribiendo…";
+      clearTimeout(reloj); reloj=setTimeout(()=>$("#escribiendo").textContent="",2500);
+    }).subscribe();
+  }
+  sinLeer.delete(id); $("#titulo").textContent=titulo; $("#texto").disabled=false; $("#app").classList.remove("abierto");
+  pintarLista();
   const m = ok(await db.from("messages").select().eq("channel_id",id).order("id",{ascending:false}).limit(100)).reverse();
-  await cargarPerfiles(m.map(x=>x.user_id));
+  await cargarPerfiles(m.map(x=>x.user_id),true);
   if(canal!==id) return;
-  $("#mensajes").replaceChildren(); m.forEach(pintarMensaje);
+  m.forEach(x=>pintarMensaje(x)); abajo();
+}
+const abajo = () => { $("#mensajes").scrollTop=$("#mensajes").scrollHeight; };
+const repintar = () => [...mensajes.values()].forEach(m=>pintarMensaje(m));
+function quitar(id){ mensajes.delete(id); document.getElementById("m"+id)?.remove(); }
+function conEnlaces(t){
+  return t.split(/(https?:\/\/[^\s]+)/g).map((x,i)=>i%2?el("a",{href:x,textContent:x,target:"_blank",rel:"noopener noreferrer"}):x);
+}
+function adjunto(m){
+  const caja=el("div",{});
+  const tipo=(m.file_type||"").split("/")[0];
+  db.storage.from("archivos").createSignedUrl(m.file_path,3600,["image","video","audio"].includes(tipo)?{}:{download:m.file_name}).then(({data})=>{
+    if(!data){ caja.textContent="Archivo no disponible"; return; }
+    const src=data.signedUrl, pegado=$("#mensajes").scrollHeight-$("#mensajes").scrollTop-$("#mensajes").clientHeight<80;
+    const cargado=()=>{ if(pegado) abajo(); };
+    if(tipo==="image") caja.append(el("img",{src,alt:m.file_name,onload:cargado,onclick:()=>window.open(src,"_blank","noopener")}));
+    else if(tipo==="video") caja.append(el("video",{src,controls:true,preload:"metadata",onloadedmetadata:cargado}));
+    else if(tipo==="audio") caja.append(el("audio",{src,controls:true,preload:"metadata"}));
+    else caja.append(el("a",{href:src,textContent:`📄 ${m.file_name} (${Math.ceil(m.file_size/1024)} KB)`}));
+  });
+  return caja;
+}
+function pintarMensaje(m,nuevo){
+  const viejo=document.getElementById("m"+m.id);
+  if(viejo && nuevo) return;
+  mensajes.set(m.id,m);
+  const p=perfiles.get(m.user_id), mio=m.user_id===yo.id;
+  const fecha=new Date(m.created_at).toLocaleString([],{day:"2-digit",month:"2-digit",hour:"2-digit",minute:"2-digit"});
+  const quien=el("small",{textContent:`${nombre(p)} · ${fecha}${m.edited_at?" · editado":""}`}); quien.style.color=p.color;
+  if(mio) quien.append(el("span",{className:"acciones"},
+    boton("✏️",async()=>{ const t=await pedir("Editar mensaje",m.content,2000); if(t) pintarMensaje(ok(await db.from("messages").update({content:t,edited_at:new Date().toISOString()}).eq("id",m.id).select().single())); },""),
+    boton("🗑️",async()=>{ ok(await db.from("messages").delete().eq("id",m.id)); if(m.file_path) await db.storage.from("archivos").remove([m.file_path]); quitar(m.id); },"")));
+  const a=avatar(p); a.onclick=()=>verPerfil(p.id);
+  const cuerpo=el("div",{className:"cuerpo"},quien,el("div",{},...conEnlaces(m.content)));
+  if(m.file_path) cuerpo.append(viejo?.querySelector(".cuerpo>div:nth-of-type(2)")||adjunto(m));
+  const li=el("li",{id:"m"+m.id,className:mio?"mio":""},a,cuerpo);
+  if(viejo) viejo.replaceWith(li);
+  else { $("#mensajes").append(li); if(nuevo) abajo(); }
 }
 
-function pintarMensaje(m){
-  if(document.getElementById("m"+m.id)) return;
-  const p=perfiles.get(m.user_id);
-  const hora=new Date(m.created_at).toLocaleTimeString([],{hour:"2-digit",minute:"2-digit"});
-  const quien=el("small",{textContent:`${p.username} · ${hora}`}); quien.style.color=p.color;
-  const li=el("li",{id:"m"+m.id,className:m.user_id===yo.id?"mio":""},quien,m.content);
-  $("#mensajes").append(li); li.scrollIntoView({block:"end"});
+/* ---------- enviar y adjuntar ---------- */
+function anadir(archivos){
+  if(!canal) return avisar("Abre un chat primero");
+  for(const f of archivos){
+    if(f.size>MAX) avisar(f.name+" supera los 50 MB");
+    else if(pendientes.length<10) pendientes.push(f);
+  }
+  pintarPendientes();
 }
-
+function pintarPendientes(){
+  $("#pendientes").replaceChildren(...pendientes.map((f,i)=>boton(`✖ ${f.name}`,()=>{pendientes.splice(i,1);pintarPendientes()})));
+}
+let enviando=false;
 $("#enviar").onsubmit=async e=>{
   e.preventDefault();
-  const content=$("#texto").value.trim(); if(!content||!canal) return;
-  $("#texto").value="";
-  const r=await db.from("messages").insert({channel_id:canal,content}).select().single();
-  if(r.error){ $("#texto").value=content; return alert(r.error.message); }
-  if(r.data.channel_id===canal) pintarMensaje(r.data);
+  const texto=$("#texto").value.trim(), destino=canal, cola=[...pendientes];
+  if(enviando || !destino || (!texto && !cola.length)) return;
+  enviando=true; $("#escribiendo").textContent=cola.length?"Enviando…":"";
+  $("#texto").value=""; crecer(); pendientes=[]; pintarPendientes();
+  let i=0;
+  try{
+    do{
+      const f=cola[i], fila={channel_id:destino,content:i===0?texto:""};
+      if(f){
+        const ext=(f.name.split(".").pop()||"bin").replace(/[^a-z0-9]/gi,"").slice(0,8);
+        const ruta=`${destino}/${yo.id}/${crypto.randomUUID()}.${ext}`;
+        const s=await db.storage.from("archivos").upload(ruta,f,{contentType:f.type||"application/octet-stream"});
+        if(s.error) throw s.error;
+        Object.assign(fila,{file_path:ruta,file_name:f.name.slice(-200),file_type:(f.type||"").slice(0,100),file_size:f.size});
+      }
+      const r=await db.from("messages").insert(fila).select().single(); if(r.error) throw r.error;
+      if(destino===canal) pintarMensaje(r.data,true);
+    } while(++i<cola.length);
+  }catch(x){
+    if(destino===canal){ if(i===0) $("#texto").value=texto; pendientes=cola.slice(i); pintarPendientes(); }
+    avisar("No se pudo enviar: "+x.message);
+  }
+  enviando=false; $("#escribiendo").textContent="";
 };
+function crecer(){ const t=$("#texto"); t.style.height="auto"; t.style.height=t.scrollHeight+2+"px"; }
+let ultimo=0;
+$("#texto").oninput=()=>{
+  crecer();
+  if(sala && yo.status!=="invisible" && Date.now()-ultimo>1500){ ultimo=Date.now(); sala.send({type:"broadcast",event:"escribe",payload:{n:nombre(yo)}}); }
+};
+$("#texto").onkeydown=e=>{ if(e.key==="Enter" && !e.shiftKey && !matchMedia("(pointer:coarse)").matches){ e.preventDefault(); $("#enviar").requestSubmit(); } };
+$("#texto").onpaste=e=>{ if(e.clipboardData.files.length){ e.preventDefault(); anadir(e.clipboardData.files); } };
+$("#adjuntar").onclick=()=>$("#archivo").click();
+$("#archivo").onchange=e=>{ anadir(e.target.files); e.target.value=""; };
+const zona=$("main");
+zona.ondragover=e=>{ e.preventDefault(); $("#mensajes").classList.add("soltar"); };
+zona.ondragleave=()=>$("#mensajes").classList.remove("soltar");
+zona.ondrop=e=>{ e.preventDefault(); zona.ondragleave(); anadir(e.dataTransfer.files); };
+$("#captura").onclick=async()=>{
+  if(!canal) return avisar("Abre un chat primero");
+  let flujo;
+  try{
+    flujo=await navigator.mediaDevices.getDisplayMedia({video:true});
+    const v=el("video",{srcObject:flujo,muted:true}); await v.play();
+    await new Promise(r=>setTimeout(r,300));
+    const c=el("canvas",{width:v.videoWidth,height:v.videoHeight}); c.getContext("2d").drawImage(v,0,0);
+    const blob=await new Promise(r=>c.toBlob(r,"image/png"));
+    anadir([new File([blob],"captura.png",{type:"image/png"})]);
+  }catch(x){ if(x.name!=="NotAllowedError") avisar("Tu dispositivo no permite capturar aquí. Adjunta la captura con 📎."); }
+  flujo?.getTracks().forEach(t=>t.stop());
+};
+$("#voz").onclick=async()=>{
+  if(grabadora) return grabadora.stop();
+  if(!canal) return avisar("Abre un chat primero");
+  try{
+    const flujo=await navigator.mediaDevices.getUserMedia({audio:true}), trozos=[];
+    grabadora=new MediaRecorder(flujo);
+    grabadora.ondataavailable=e=>trozos.push(e.data);
+    grabadora.onstop=()=>{
+      const tipo=grabadora.mimeType.split(";")[0];
+      flujo.getTracks().forEach(t=>t.stop()); grabadora=null; $("#voz").classList.remove("grabando");
+      anadir([new File(trozos,"nota-de-voz."+(tipo.includes("mp4")?"m4a":"webm"),{type:tipo})]);
+    };
+    grabadora.start(); $("#voz").classList.add("grabando");
+  }catch{ avisar("No se pudo usar el micrófono"); }
+};
+$("#emojis").append(..."😀 😂 🤣 😍 😎 🤔 😭 😡 👍 👎 👏 🙏 🔥 💀 🎮 🏆 ❤️ 🎉 👀 💯 🚀 🤝 😴 🫡".split(" ").map(x=>boton(x,()=>{ const t=$("#texto"); if(t.disabled) return; t.setRangeText(x,t.selectionStart,t.selectionEnd,"end"); t.focus(); },"")));
+$("#cara").onclick=()=>{ $("#emojis").hidden=!$("#emojis").hidden; };
 $("#menu").onclick=()=>$("#app").classList.toggle("abierto");
 
-function dialogo(titulo,...nodos){
-  $("#dlg").replaceChildren(el("form",{method:"dialog"},el("h2",{textContent:titulo}),...nodos,boton("Cerrar",()=>$("#dlg").close())));
-  $("#dlg").showModal();
-}
-function dialogoServidor(){
-  const hecho=async()=>{$("#dlg").close(); await pintarRail();};
-  dialogo("Servidores",
-    boton("Crear servidor",async()=>{const n=prompt("Nombre")?.trim(); if(n){ok(await db.rpc("create_server",{n}));hecho()}},""),
-    boton("Unirme con código",async()=>{const code=prompt("Código")?.trim(); if(code){ok(await db.rpc("join_server",{code}));hecho()}}));
-}
-function dialogoPerfil(){
-  const color=el("input",{type:"color",value:yo.color}), bio=el("input",{value:yo.bio,maxLength:80});
-  dialogo("Tu perfil", el("label",{},"Color de tu nombre",color), el("label",{},"Estado",bio),
-    boton("Guardar",async()=>{ok(await db.from("profiles").update({color:color.value,bio:bio.value}).eq("id",yo.id));yo.color=color.value;yo.bio=bio.value;$("#dlg").close()},""),
-    boton("Cerrar sesión",async()=>{await db.auth.signOut();location.reload()}));
-}
+/* ---------- temas ---------- */
 function dialogoTema(){
   const cambiar=(k,v)=>guardarTema({...tema,[k]:v});
+  const listos={"Neón":BASE,"Lava":{nombre:"Lava",fondo:"#140808",fondo2:"#220d0d",panel:"#351414",texto:"#fff1e8",suave:"#c49a8a",acento:"#ff3d2e",acento2:"#ffa600",radio:4,fuente:"redonda"},
+    "Matrix":{nombre:"Matrix",fondo:"#000000",fondo2:"#06110a",panel:"#0c2214",texto:"#b9ffcb",suave:"#4fa36a",acento:"#0f9d3a",acento2:"#39ff6a",radio:0,fuente:"mono",compacto:true},
+    "Océano":{nombre:"Océano",fondo:"#06131f",fondo2:"#0a1f33",panel:"#11304d",texto:"#e6f6ff",suave:"#7fa8c4",acento:"#0077ff",acento2:"#00d4ff",radio:18}};
+  const rapidos=el("div",{className:"colores"},...Object.entries(listos).map(([n,t])=>boton(n,()=>{guardarTema(t);dialogoTema()})));
   const colores=el("div",{className:"colores"},...COLORES.map(c=>el("label",{},c,el("input",{type:"color",value:tema[c],oninput:e=>cambiar(c,e.target.value)}))));
   const radio=el("input",{type:"range",min:0,max:24,value:tema.radio,oninput:e=>cambiar("radio",+e.target.value)});
   const fuente=el("select",{onchange:e=>cambiar("fuente",e.target.value)},...Object.keys(FUENTES).map(f=>el("option",{textContent:f,selected:f===tema.fuente})));
   const compacto=el("input",{type:"checkbox",checked:tema.compacto,onchange:e=>cambiar("compacto",e.target.checked)});
   const archivo=el("input",{type:"file",accept:".tema,application/json",onchange:async e=>{
     const f=e.target.files[0]; if(!f) return;
-    try{ if(f.size>20000) throw new Error("Tema demasiado grande"); guardarTema(JSON.parse(await f.text())); $("#dlg").close(); }catch(x){alert(x.message)}
+    try{ if(f.size>20000) throw new Error("Tema demasiado grande"); guardarTema(JSON.parse(await f.text())); $("#dlg").close(); }catch(x){avisar(x.message)}
   }});
   const imagen=el("input",{type:"file",accept:"image/*",onchange:e=>{
     const f=e.target.files[0]; if(!f) return;
-    if(f.size>2e6) return alert("Máximo 2 MB");
-    const r=new FileReader(); r.onload=()=>{ponerImagen(r.result); try{localStorage.setItem("imagen",r.result)}catch{alert("No se pudo guardar la imagen")}}; r.readAsDataURL(f);
+    if(f.size>2e6) return avisar("Máximo 2 MB");
+    const r=new FileReader(); r.onload=()=>{ponerImagen(r.result); try{localStorage.setItem("imagen",r.result)}catch{avisar("No se pudo guardar la imagen")}}; r.readAsDataURL(f);
   }});
-  dialogo("Temas", colores, el("label",{},"Redondez",radio), el("label",{},"Fuente",fuente), el("label",{},"Modo compacto",compacto),
+  dialogo("Temas", rapidos, colores, el("label",{},"Redondez",radio), el("label",{},"Fuente",fuente), el("label",{},"Modo compacto",compacto),
     el("label",{},"Instalar un .tema",archivo), el("label",{},"Imagen de fondo (solo tú la ves)",imagen),
-    boton("Exportar mi tema",()=>{
-      const n=prompt("Nombre del tema",tema.nombre); if(!n) return; cambiar("nombre",n);
-      const a=el("a",{href:URL.createObjectURL(new Blob([JSON.stringify(tema,null,2)],{type:"application/json"})),download:n.replace(/[^\p{L}\p{N} _-]/gu,"")+".tema"}); a.click();
+    boton("Exportar mi tema",async()=>{
+      const n=await pedir("Nombre del tema",tema.nombre,30); if(!n) return; cambiar("nombre",n);
+      el("a",{href:URL.createObjectURL(new Blob([JSON.stringify(tema,null,2)],{type:"application/json"})),download:(n.replace(/[^\p{L}\p{N} _-]/gu,"")||"tema")+".tema"}).click();
     },""),
     boton("Restaurar original",()=>{guardarTema(BASE);ponerImagen(null);try{localStorage.removeItem("imagen")}catch{};$("#dlg").close()}));
 }
