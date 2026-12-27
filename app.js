@@ -13,7 +13,7 @@ if(!window.supabase || !window.CONFIG || CONFIG.url.includes("SU-PROYECTO")){
 
 function iniciar(){
 const db = supabase.createClient(CONFIG.url, CONFIG.key);
-let yo, canal=null, vista="amigos", vivo, sala=null, turno=0, pendientes=[], grabadora=null;
+let srv, refresco, yo, canal=null, vista="amigos", vivo, sala=null, turno=0, pendientes=[], grabadora=null;
 const perfiles=new Map(), enLinea=new Map(), sinLeer=new Map(), mensajes=new Map();
 const ok = r => { if(r.error){ avisar(r.error.message); throw r.error; } return r.data; };
 const nombre = p => p ? (p.display_name||p.username) : "?";
@@ -116,6 +116,8 @@ async function entrar(){
   perfiles.set(yo.id,yo);
   $("#login").hidden=true; $("#app").hidden=false; $("#app").classList.add("abierto");
   if(yo.status===undefined) avisar("Falta ejecutar mejoras.sql en Supabase (SQL Editor).");
+  srv=Servidores({db,ok,dialogo,pedir,avisar,avatar,nombre,perfiles,cargarPerfiles,publica,subirImagen,verPerfil,cerrarChat,pintarRail,
+    yo:()=>yo, canal:()=>canal, refrescar, irAAmigos:()=>{vista="amigos";cerrarChat();pintarRail();pintarLista()}});
   vivo=db.channel("vivo",{config:{presence:{key:yo.id}}});
   vivo.on("presence",{event:"sync"},()=>{
       enLinea.clear();
@@ -127,7 +129,22 @@ async function entrar(){
     .on("postgres_changes",{event:"DELETE",schema:"public",table:"messages"},p=>quitar(p.old.id))
     .on("postgres_changes",{event:"*",schema:"public",table:"friendships"},()=>{ if(vista==="amigos") pintarLista(); })
     .subscribe(s=>{ if(s==="SUBSCRIBED") anunciar(); });
+  const cambios=db.channel("servidores");
+  for(const table of ["channels","categories","members","roles","member_roles","channel_roles"])
+    cambios.on("postgres_changes",{event:"*",schema:"public",table},refrescar);
+  cambios.subscribe();
   pintarRail(); pintarLista();
+}
+// Vuelve a leer permisos, canales y miembros cuando algo cambia
+function refrescar(){
+  clearTimeout(refresco);
+  refresco=setTimeout(async()=>{
+    pintarRail(); pintarLista();
+    const id=canal; if(!id) return;
+    const r=await db.from("channels").select().eq("id",id).maybeSingle();
+    if(!r.error && !r.data) return cerrarChat();
+    await srv.alAbrir(id); if(id===canal) repintar();
+  },300);
 }
 async function llega(m){
   if(m.channel_id===canal){ await cargarPerfiles([m.user_id]); pintarMensaje(m,true); }
@@ -143,7 +160,10 @@ async function pintarRail(){
   const servers = ok(await db.from("servers").select().order("name"));
   $("#rail").replaceChildren(
     boton("👥",()=>{vista="amigos";pintarLista()}),
-    ...servers.map(s=>{const b=boton(s.name.slice(0,2).toUpperCase(),()=>{vista=s;pintarLista()}); b.title=s.name; return b;}),
+    ...servers.map(s=>{
+      const icono=srv.icono(s), b=boton(icono?"":s.name.slice(0,2).toUpperCase(),()=>{vista=s;pintarLista()});
+      if(icono) b.style.background=`url("${icono}") center/cover`;
+      b.title=s.name; return b;}),
     boton("＋",dialogoServidor), boton("🎨",dialogoTema),
     boton("🔔",async()=>{ const p=await window.Notification?.requestPermission(); avisar(p==="granted"?"Avisos activados (con la app abierta)":"Avisos no permitidos en este navegador"); }));
 }
@@ -176,20 +196,9 @@ async function pintarLista(){
       } else nodos.push(el("small",{textContent:"Pendiente: "+p.username}));
     }
   } else {
-    const ch = ok(await db.from("channels").select().eq("server_id",actual.id).order("name"));
-    nodos.push(el("h3",{textContent:actual.name}),
-      boton("🔗 Invitar",async()=>{ try{await navigator.clipboard.writeText(actual.invite)}catch{} dialogo("Código de invitación",el("input",{value:actual.invite,readOnly:true})); }));
-    for(const c of ch) nodos.push(elegir(c.id,"# "+c.name,"sec","# "+c.name));
-    const dueno=actual.owner===yo.id;
-    if(dueno) nodos.push(boton("＋ Canal",async()=>{
-      const n=await pedir("Nombre del canal","",30); if(!n) return;
-      ok(await db.from("channels").insert({server_id:actual.id,name:n})); pintarLista();
-    },""));
-    nodos.push(boton(dueno?"Borrar servidor":"Salir del servidor",()=>dialogo("¿Seguro?",boton("Sí, continuar",async()=>{
-      ok(dueno ? await db.from("servers").delete().eq("id",actual.id)
-               : await db.from("members").delete().eq("server_id",actual.id).eq("user_id",yo.id));
-      $("#dlg").close(); vista="amigos"; cerrarChat(); pintarRail(); pintarLista();
-    },""))));
+    const s=await srv.lista(actual.id,elegir);
+    if(!s){ if(actual===vista){ vista="amigos"; cerrarChat(); pintarRail(); pintarLista(); } return; }
+    nodos.push(...s);
   }
   const n=el("b",{textContent:nombre(yo)}); n.style.color=yo.color;
   const mia=el("div",{className:"yo",onclick:editarPerfil,title:"Editar perfil"},avatar(yo),el("div",{},n,el("small",{textContent:"⚙ "+(ESTADOS[yo.status]||"Perfil")})));
@@ -211,7 +220,7 @@ function dialogoServidor(){
 
 /* ---------- chat ---------- */
 function cerrarChat(){
-  canal=null; mensajes.clear(); $("#mensajes").replaceChildren(); $("#titulo").textContent="Elige un chat"; $("#texto").disabled=true;
+  canal=null; srv?.cerrar(); mensajes.clear(); $("#mensajes").replaceChildren(); $("#titulo").textContent="Elige un chat"; $("#texto").disabled=true;
   pendientes=[]; pintarPendientes(); if(sala) db.removeChannel(sala); sala=null; $("#escribiendo").textContent="";
 }
 async function abrir(id,titulo){
@@ -224,6 +233,7 @@ async function abrir(id,titulo){
   }
   sinLeer.delete(id); $("#titulo").textContent=titulo; $("#texto").disabled=false; $("#app").classList.remove("abierto");
   pintarLista();
+  await srv.alAbrir(id);
   const m = ok(await db.from("messages").select().eq("channel_id",id).order("id",{ascending:false}).limit(100)).reverse();
   await cargarPerfiles(m.map(x=>x.user_id),true);
   if(canal!==id) return;
@@ -255,10 +265,14 @@ function pintarMensaje(m,nuevo){
   mensajes.set(m.id,m);
   const p=perfiles.get(m.user_id), mio=m.user_id===yo.id;
   const fecha=new Date(m.created_at).toLocaleString([],{day:"2-digit",month:"2-digit",hour:"2-digit",minute:"2-digit"});
-  const quien=el("small",{textContent:`${nombre(p)} · ${fecha}${m.edited_at?" · editado":""}`}); quien.style.color=p.color;
-  if(mio) quien.append(el("span",{className:"acciones"},
-    boton("✏️",async()=>{ const t=await pedir("Editar mensaje",m.content,2000); if(t) pintarMensaje(ok(await db.from("messages").update({content:t,edited_at:new Date().toISOString()}).eq("id",m.id).select().single())); },""),
-    boton("🗑️",async()=>{ ok(await db.from("messages").delete().eq("id",m.id)); if(m.file_path) await db.storage.from("archivos").remove([m.file_path]); quitar(m.id); },"")));
+  const quien=el("small",{textContent:`${nombre(p)} · ${fecha}${m.edited_at?" · editado":""}`}); quien.style.color=srv.color(m.user_id)||p.color;
+  if(m.pinned) quien.append(" 📌");
+  const acciones=[];
+  if(srv.modera()) acciones.push(boton("📌",async()=>{ ok(await db.rpc("pin_message",{m:m.id,v:!m.pinned})); pintarMensaje({...m,pinned:!m.pinned}); },""));
+  if(mio) acciones.push(
+    boton("✏️",async()=>{ const t=await pedir("Editar mensaje",m.content,2000); if(t) pintarMensaje(ok(await db.from("messages").update({content:t,edited_at:new Date().toISOString()}).eq("id",m.id).select().single())); },""));
+  if(mio||srv.modera()) acciones.push(boton("🗑️",async()=>{ ok(await db.from("messages").delete().eq("id",m.id)); if(m.file_path) await db.storage.from("archivos").remove([m.file_path]); quitar(m.id); },""));
+  if(acciones.length) quien.append(el("span",{className:"acciones"},...acciones));
   const a=avatar(p); a.onclick=()=>verPerfil(p.id);
   const cuerpo=el("div",{className:"cuerpo"},quien,el("div",{},...conEnlaces(m.content)));
   if(m.file_path) cuerpo.append(viejo?.querySelector(".cuerpo>div:nth-of-type(2)")||adjunto(m));
