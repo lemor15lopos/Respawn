@@ -7,7 +7,7 @@
 <title>Respawn</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icono.svg">
-<link rel="stylesheet" href="estilo.css?v=4">
+<link rel="stylesheet" href="estilo.css?v=5">
 </head>
 <body>
 <form id="login" class="tarjeta" hidden>
@@ -24,7 +24,7 @@
   <nav id="rail"></nav>
   <aside id="lista"></aside>
   <main>
-    <header><button id="menu" class="sec" aria-label="Menú">☰</button><b id="titulo">Elige un chat</b><small id="escribiendo"></small></header>
+    <header><button id="menu" class="sec" aria-label="Menú">☰</button><b id="titulo">Elige un chat</b><span id="tema-canal"></span><small id="escribiendo"></small><button type="button" id="ver-fijados" class="sec" title="Fijados" hidden>📌</button><button type="button" id="ver-miembros" class="sec" title="Miembros" hidden>👥</button></header>
     <ol id="mensajes"></ol>
     <div id="emojis" hidden></div>
     <div id="pendientes"></div>
@@ -38,11 +38,13 @@
     </form>
     <input id="archivo" type="file" multiple hidden>
   </main>
+  <aside id="miembros" hidden></aside>
 </div>
 <dialog id="dlg"></dialog>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-<script src="config.js?v=4"></script>
-<script src="temas.js?v=4"></script>
-<script src="app.js?v=4"></script>
+<script src="config.js?v=5"></script>
+<script src="temas.js?v=5"></script>
+<script src="servidores.js?v=5"></script>
+<script src="app.js?v=5"></script>
 </body>
 </html>
