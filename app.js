@@ -380,7 +380,7 @@ async function llega(m){
   await cargarPerfiles([m.user_id]);
   const abierto=m.channel_id===canal, leyendo=abierto && !document.hidden;
   if(!indice.has(m.channel_id)) await cargarIndice();
-  tel.mensajeNuevo(m);
+  tel.mensajeNuevo(m); leerVoz(m);
   if(abierto && canal===m.channel_id){
     const pegado=alFinal(); pintarMensaje(m);
     if(!leyendo && m.user_id!==yo.id && !$("#mensajes .corte")) document.getElementById("m"+m.id)?.classList.add("corte");
@@ -579,7 +579,7 @@ function guardarBorrador(id){
 function cerrarChat(){
   if(canal) guardarBorrador(canal);
   canal=null; srv?.cerrar(); mensajes.clear(); adjuntos.clear(); citados.clear(); reacciones.clear(); destapados.clear(); reaccionando=null; hayMas=false; cargando=false;
-  $("#mensajes").replaceChildren(); $("#titulo").textContent="Respawn"; $("#texto").value=""; $("#texto").disabled=true;
+  $("#mensajes").replaceChildren(); $("#susurro")?.remove(); $("#titulo").textContent="Respawn"; $("#texto").value=""; $("#texto").disabled=true;
   pendientes=[]; pintarPendientes(); responder(null); cerrarSugerencias(); $("#emojis").hidden=true;
   if(sala) db.removeChannel(sala); sala=null; escribiendo.forEach(clearTimeout); escribiendo.clear(); pintarEscribiendo();
   $("#emblema").replaceChildren(); $("main").classList.remove("teatro"); hilo.hidden=true; $("#pie").hidden=true; $("#bajar").hidden=true; $("#inicio").hidden=true; $("#buscar").hidden=true; $("#silenciar").hidden=true; $("#vacio").hidden=false; tel?.pintar();
@@ -614,7 +614,7 @@ async function abrir(id,titulo){
   const nuevos=sinLeer.get(id)?.n||0, b=borradores.get(id);
   $("#titulo").textContent=titulo; pintarEmblema(); $("#vacio").hidden=true; hilo.hidden=false; $("#pie").hidden=false; $("#buscar").hidden=false; $("#silenciar").hidden=false;
   if(b){ $("#texto").value=b.texto; pendientes=b.pendientes; pintarPendientes(); if(b.respuesta) responder(b.respuesta); }
-  crecer(); pintarSilencio(); tel.pintar(); guardado.poner("ultimo:"+yo.id,id);
+  cargarOrdenes(id); crecer(); pintarSilencio(); tel.pintar(); guardado.poner("ultimo:"+yo.id,id);
   $("#mensajes").replaceChildren(...Array.from({length:6},()=>el("li",{className:"esqueleto"})));
   pintarLista();
   let m;
@@ -798,6 +798,8 @@ function pintarMensaje(m){
   if(m.edited_at) contenido.append(el("small",{className:"marca",textContent:" (editado)"}));
   const cuerpo=el("div",{className:"cuerpo"},cabeza,contenido);
   if(a) cuerpo.prepend(cita(a));
+  if(m.card?.cmd && m.user_id===BOT){ const q=el("small",{className:"uso",textContent:`${nombre(perfiles.get(m.card.by))} ha usado /${m.card.cmd}`}); cuerpo.prepend(q); if(!perfiles.has(m.card.by)) cargarPerfiles([m.card.by]).then(()=>{ q.textContent=`${nombre(perfiles.get(m.card.by))} ha usado /${m.card.cmd}`; }); }
+  if(m.card?.buttons && m.user_id===BOT) cuerpo.append(botones(m));
   if(m.pinned) cabeza.append(icono("fijar"));
   if(m.file_path) cuerpo.append(adjunto(m));
   if(bloqueados.has(m.user_id) && !destapados.has(m.id)) cuerpo.replaceChildren(cabeza,el("button",{type:"button",className:"tapado",textContent:"Mensaje de alguien a quien has bloqueado. Pulsa para verlo.",onclick:()=>{ destapados.add(m.id); pintarMensaje(m); }}));
@@ -861,10 +863,46 @@ $("#enviar").onsubmit=e=>{
   $("#texto").value=""; crecer(); pendientes=[]; pintarPendientes(); responder(null); $("#emojis").hidden=true;
   salida=salida.then(()=>mandar(destino,texto,cola,cit));
 };
+// Comandos con /: los hace la base de datos. Si no conoce la orden, se envía como un mensaje normal
+async function comando(destino,texto){
+  const r=await db.rpc("bot_run",{c:destino,t:texto});
+  if(r.error){ if(/bot_run/.test(r.error.message)) return false; throw r.error; }
+  if(!r.data) return false;
+  if(r.data.t) susurro(destino,r.data.t); return true;
+}
+const BOT="b0700000-0000-4000-8000-000000000000", ordenes=new Map(); // canal -> comandos que se pueden usar en él
+async function cargarOrdenes(id){ if(!indice.get(id)?.server_id) return; const r=await db.rpc("bot_menu",{c:id}); if(Array.isArray(r.data)) ordenes.set(id,r.data); }
+function susurro(id,t){
+  $("#susurro")?.remove(); if(id!==canal) return avisar(t.replace(/\*\*/g,""));
+  const n=el("div",{id:"susurro"},el("small",{textContent:"RespawnIA · Solo lo ves tú"}),el("div",{className:"contenido"},...formatear(t,mencion)),boton("Descartar",()=>n.remove(),"plano"));
+  $("#mensajes").after(n); abajo();
+}
+async function pulsarBoton(m,b,v){
+  const r=await db.rpc("bot_press",{m,b,v:v??null}); if(r.error){ avisar(r.error.message); return false; }
+  const d=r.data; if(!d) return true;
+  if(d.form){
+    const campos=d.form.c.map(c=>[c.id,el("textarea",{rows:d.form.c.length>1?2:4,maxLength:1000}),c.t]);
+    const mandarlo=boton(d.form.b,async()=>{ mandarlo.disabled=true; if(await pulsarBoton(m,b,Object.fromEntries(campos.map(([k,n])=>[k,n.value.trim()])))) $("#dlg").close(); mandarlo.disabled=false; },"");
+    return dialogo(d.form.t,...(d.form.n?[el("p",{textContent:d.form.n})]:[]),...campos.map(([,n,t])=>el("label",{},t,n)),mandarlo);
+  }
+  if(d.ir){ await cargarIndice(); await irA(d.ir); }
+  if(d.t) avisar(d.t.replace(/\*\*/g,""));
+  return true;
+}
+const botones=m=>el("div",{className:"botones"},...m.card.buttons.map(b=>{ const x=boton(b.t,()=>pulsarBoton(m.id,b.id),"b-"+b.c); x.disabled=!!b.off; return x; }));
+// /tts: quien está en la llamada de ese canal oye lo que se escribe
+function leerVoz(m){
+  if(!window.speechSynthesis || tel.canal()!==m.channel_id) return;
+  if(m.user_id===BOT) return void(/^(⏭️|🔇)/u.test(m.content)&&speechSynthesis.cancel());
+  const t=partir(m.content).texto.replace(/https?:\/\/\S+/g,"un enlace").replace(/\|\|[\s\S]+?\|\|/g,"").replace(/[*_~`|]/g,"").trim();
+  if(!t || !indice.get(m.channel_id)?.tts || bloqueados.has(m.user_id)) return;
+  const v=new SpeechSynthesisUtterance(`${nombre(perfiles.get(m.user_id))} dice: ${t.slice(0,300)}`); v.lang="es-ES"; speechSynthesis.speak(v);
+}
 async function mandar(destino,texto,cola,cit){
   const reloj=setTimeout(()=>$("#mandar").classList.add("ocupado"),300);
   let i=0;
   try{
+    if(!cola.length && /^\/\S/.test(texto) && indice.get(destino)?.server_id && await comando(destino,texto)) return;
     do{
       const f=cola[i], fila={channel_id:destino,content:i===0?(cit?citar(cit,perfiles.get(cit.user_id)?.username||"usuario"):"")+texto:""};
       if(f){
@@ -888,7 +926,7 @@ async function mandar(destino,texto,cola,cit){
     } else { const b=borradores.get(destino)||{texto:"",pendientes:[]}; borradores.set(destino,{texto:junta(t,b.texto),pendientes:[...resto,...b.pendientes],respuesta:b.respuesta||(i===0?cit:null)}); }
     avisar("No se pudo enviar: "+traducir(x.message));
   }
-  clearTimeout(reloj); $("#mandar").classList.remove("ocupado");
+  finally{ clearTimeout(reloj); $("#mandar").classList.remove("ocupado"); }
 }
 function crecer(){ const t=$("#texto"); t.style.height="auto"; t.style.height=t.scrollHeight+"px"; }
 let ultimo=0;
@@ -902,7 +940,9 @@ let sug=[], elegida=0;
 function cerrarSugerencias(){ sug=[]; $("#sugerencias").hidden=true; }
 function sugerir(){
   const t=$("#texto"), m=/(?:^|\s)([@:])([\p{L}\p{N}_]*)$/u.exec(t.value.slice(0,t.selectionStart)); sug=[]; elegida=0;
-  if(m){
+  const orden=/^\/(\S*)( ?)/.exec(t.value);
+  if(orden && !m) sug=sugerirOrden(t,orden);
+  else if(m && (m[1]==="@" || !orden)){
     const q=llano(m[2]), largo=m[2].length+1;
     if(m[1]==="@"){
       const c=indice.get(canal), ids=srv.miembros()||[c?.dm_a,c?.dm_b];
@@ -912,16 +952,26 @@ function sugerir(){
   }
   pintarSugerencias();
 }
+function sugerirOrden(t,[,n,espacio]){
+  const l=ordenes.get(canal)||[], antes=t.value.slice(0,t.selectionStart);
+  if(!espacio) return l.filter(x=>x.n.startsWith(llano(n))).slice(0,8).map(x=>({v:"/"+x.n+(x.o?.length?" ":""),largo:antes.length,listo:n===x.n&&!x.o?.some(o=>o.r),
+    nodos:()=>[el("b",{textContent:"/"+x.n}),el("span",{className:"corto",textContent:x.d}),el("small",{textContent:x.b})]}));
+  const c=l.find(x=>x.n===n.toLowerCase()); if(!c?.o) return [];
+  const abierta=c.o.map(o=>({o,i:Math.max(antes.lastIndexOf(" "+o.n+":"),antes.lastIndexOf(" "+o.n+" :"))})).filter(x=>x.i>=0).sort((a,b)=>b.i-a.i)[0]?.o||(c.o.length===1?c.o[0]:null);
+  const q=/(\S*)$/.exec(antes)[1], pal=llano(q.split(":").pop());
+  if(abierta?.t==="opcion" && !abierta.v.includes(pal)) return abierta.v.filter(v=>llano(v).startsWith(pal)).map(v=>({v:v+" ",largo:pal.length,suave:true,nodos:()=>[el("b",{textContent:v}),el("small",{textContent:abierta.d})]}));
+  return c.o.filter(o=>!new RegExp("\\s"+o.n+"\\s*:","i").test(t.value) && o.n.startsWith(llano(q))).map(o=>({v:o.n+": ",largo:q.length,suave:true,nodos:()=>[el("b",{textContent:o.n}),el("span",{className:"corto",textContent:o.d}),el("small",{textContent:o.r?"obligatorio":"opcional"})]}));
+}
 function pintarSugerencias(){
   $("#sugerencias").hidden=!sug.length;
   $("#sugerencias").replaceChildren(...sug.map((s,i)=>el("button",{type:"button",role:"option",ariaSelected:String(i===elegida),className:"sec opcion"+(i===elegida?" activo":""),onmousedown:e=>e.preventDefault(),onclick:()=>usarSugerencia(i)},...s.nodos())));
 }
-function usarSugerencia(i){ const t=$("#texto"), s=sug[i]; t.setRangeText(s.v,t.selectionStart-s.largo,t.selectionStart,"end"); cerrarSugerencias(); crecer(); t.focus(); }
+function usarSugerencia(i){ const t=$("#texto"), s=sug[i]; t.setRangeText(s.v,t.selectionStart-s.largo,t.selectionStart,"end"); cerrarSugerencias(); crecer(); t.focus(); if(t.value.startsWith("/")) sugerir(); }
 $("#texto").onkeydown=e=>{
   if(e.isComposing) return;
   if(sug.length){
-    if(e.key==="ArrowDown"||e.key==="ArrowUp"){ e.preventDefault(); elegida=(elegida+(e.key==="ArrowDown"?1:-1)+sug.length)%sug.length; return pintarSugerencias(); }
-    if(e.key==="Tab"||e.key==="Enter"){ e.preventDefault(); return usarSugerencia(elegida); }
+    if(e.key==="ArrowDown"||e.key==="ArrowUp"){ e.preventDefault(); elegida=(elegida+(e.key==="ArrowDown"?1:-1)+sug.length)%sug.length; sug.forEach(s=>{ s.suave=false; }); return pintarSugerencias(); }
+    if(e.key==="Tab"||(e.key==="Enter"&&!sug[elegida].suave&&!sug[elegida].listo)){ e.preventDefault(); return usarSugerencia(elegida); }
     if(e.key==="Escape"){ e.preventDefault(); return cerrarSugerencias(); }
   }
   if(e.key==="Enter" && !e.shiftKey && !tactil()){ e.preventDefault(); $("#enviar").requestSubmit(); }

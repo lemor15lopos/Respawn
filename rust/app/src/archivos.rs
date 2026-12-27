@@ -43,14 +43,50 @@ pub fn abrir(b: Vec<u8>) -> Option<image::DynamicImage> {
     i.apply_orientation(giro);
     Some(i)
 }
-fn miniatura(b: Vec<u8>) -> Option<Foto> {
+fn miniatura(b: Vec<u8>, w: u32, h: u32) -> Option<Foto> {
     let i = abrir(b)?;
-    let i = if i.width() > 420 || i.height() > 300 { i.thumbnail(420, 300) } else { i }.into_rgba8();
+    let i = if i.width() > w || i.height() > h { i.thumbnail(w, h) } else { i }.into_rgba8();
     Some(Foto::clone_from_slice(&i, i.width(), i.height()))
 }
-pub async fn foto(api: &Api, ruta: &str) -> Option<Foto> {
+pub async fn foto(api: &Api, bus: &crate::Bus, ruta: &str) -> Option<Foto> {
     let b = api.bajar("archivos", ruta, 15 * 1024 * 1024).await.ok()?;
-    tokio::task::spawn_blocking(|| miniatura(b)).await.ok()?
+    if b.starts_with(b"GIF8") {
+        let (bus, r, b) = (bus.clone(), ruta.to_string(), b.clone());
+        let _ = tokio::task::spawn_blocking(move || {
+            let l = crate::animaciones::leer(&b, |i| {
+                let i = if i.width() > 300 || i.height() > 220 { i.thumbnail(300, 220) } else { i }.into_rgba8();
+                Some(Foto::clone_from_slice(&i, i.width(), i.height()))
+            });
+            l.map(|l| crate::animaciones::poner(&bus, r, l))
+        }).await;
+    }
+    tokio::task::spawn_blocking(|| miniatura(b, 420, 300)).await.ok()?
+}
+pub async fn foto_grande(api: &Api, ruta: &str) -> Option<Foto> {
+    let b = api.bajar("archivos", ruta, 15 * 1024 * 1024).await.ok()?;
+    tokio::task::spawn_blocking(|| miniatura(b, 1920, 1440)).await.ok()?
+}
+/// La miniatura de un archivo elegido, si es una imagen.
+pub fn previa(p: &Path) -> Option<Foto> {
+    previa_de(p, 200, 150)
+}
+pub fn previa_de(p: &Path, w: u32, h: u32) -> Option<Foto> {
+    let cabe = tipo(p).starts_with("image/") && std::fs::metadata(p).is_ok_and(|m| m.len() < 25 << 20);
+    miniatura(cabe.then(|| std::fs::read(p).ok())??, w, h)
+}
+/// Capturas e imágenes pegadas: se borran al enviarlas y al arrancar.
+pub fn temporal() -> PathBuf {
+    crate::sistema::carpeta().join("temporal")
+}
+pub fn guardar_png(nombre: &str, w: u32, h: u32, rgba: Vec<u8>) -> Option<PathBuf> {
+    let _ = std::fs::create_dir_all(temporal());
+    let p = temporal().join(format!("{nombre}-{}.png", chrono::Local::now().format("%H%M%S%3f")));
+    image::RgbaImage::from_raw(w, h, rgba)?.save_with_format(&p, image::ImageFormat::Png).ok()?;
+    Some(p)
+}
+pub fn captura() -> Option<PathBuf> {
+    let (w, h, b) = voz::captura()?;
+    guardar_png("captura", w, h, b)
 }
 
 #[cfg(not(target_os = "android"))]
@@ -101,6 +137,6 @@ mod pruebas {
         assert_eq!(libre(c, "..."), c.join("archivo"));
         assert_eq!((tipo(Path::new("a.PNG")), extension(Path::new("a"))), ("image/png", "bin".into()));
         assert_eq!((tamano(900), tamano(2048), tamano(1_572_864)), ("900 B".into(), "2 KB".into(), "1,5 MB".into()));
-        assert!(miniatura(b"esto no es una foto".to_vec()).is_none());
+        assert!(miniatura(b"esto no es una foto".to_vec(), 9, 9).is_none());
     }
 }

@@ -1,4 +1,4 @@
-use crate::{archivos::{self, Foto}, Accion, Bus, Datos, Ventana};
+use crate::{animaciones, archivos::{self, Foto}, Accion, Bus, Datos, Ventana};
 use nucleo::{api::Api, Fallo, Res};
 use slint::{ComponentHandle, Image, ModelRc, VecModel};
 use std::{cell::RefCell, collections::HashMap, path::Path, sync::Arc};
@@ -29,6 +29,9 @@ pub fn conectar(d: &Datos, bus: &Bus) {
             return Image::default();
         }
         let k = (ruta.to_string(), w as u32, h as u32, r.max(0) as u32);
+        if let Some(i) = ruta.ends_with(".gif").then(|| animaciones::actual(&animaciones::clave(&k))).flatten() {
+            return i;
+        }
         IMAGENES.with_borrow_mut(|m| {
             if m.len() > 600 {
                 m.clear();
@@ -71,7 +74,13 @@ pub fn traer_cara(api: Arc<Api>, bus: Bus, k: Medida) {
         let f = match api.publico("perfiles", &k.0, 6 << 20).await {
             Ok(b) => {
                 let (w, h, r) = (k.1, k.2, k.3);
-                tokio::task::spawn_blocking(move || recortada(b, w, h, r)).await.ok().flatten()
+                let (k, bus) = (animaciones::clave(&k), bus.clone());
+                tokio::task::spawn_blocking(move || {
+                    if let Some(l) = animaciones::leer(&b, |i| redondear(i, w, h, r)) {
+                        animaciones::poner(&bus, k, l);
+                    }
+                    recortada(b, w, h, r)
+                }).await.ok().flatten()
             }
             Err(_) => None,
         };
@@ -109,7 +118,10 @@ fn barras(x: &[f32]) -> Vec<f32> {
 }
 
 fn recortada(b: Vec<u8>, w: u32, h: u32, r: u32) -> Option<Foto> {
-    let mut i = archivos::abrir(b)?.resize_to_fill(w, h, image::imageops::FilterType::CatmullRom).into_rgba8();
+    redondear(archivos::abrir(b)?, w, h, r)
+}
+fn redondear(i: image::DynamicImage, w: u32, h: u32, r: u32) -> Option<Foto> {
+    let mut i = i.resize_to_fill(w, h, image::imageops::FilterType::CatmullRom).into_rgba8();
     let r = r.min(w / 2).min(h / 2) as f32;
     if r > 0.0 {
         let (mx, my) = (w as f32 / 2.0, h as f32 / 2.0);
@@ -122,7 +134,8 @@ fn recortada(b: Vec<u8>, w: u32, h: u32, r: u32) -> Option<Foto> {
     Some(Foto::clone_from_slice(&i, w, h))
 }
 /// Devuelve la extensión y la imagen lista para subir
-pub fn preparar(p: &Path, w: u32, h: u32) -> Res<(&'static str, Vec<u8>)> {
+/// `e` es el encuadre: centro (de 0 a 1) y aumento.
+pub fn preparar(p: &Path, w: u32, h: u32, e: (f32, f32, f32)) -> Res<(&'static str, Vec<u8>)> {
     let mal = || Fallo("No se pudo leer esa imagen".into());
     if std::fs::metadata(p).map_err(|_| mal())?.len() > 25 << 20 {
         return Err(Fallo("Elige una imagen de 25 MB como máximo".into()));
@@ -132,7 +145,13 @@ pub fn preparar(p: &Path, w: u32, h: u32) -> Res<(&'static str, Vec<u8>)> {
     if b.starts_with(b"GIF8") && b.len() <= 1 << 20 {
         return Ok(("gif", b));
     }
-    let i = i.resize_to_fill(w, h, image::imageops::FilterType::Lanczos3);
+    let i = {
+        let (iw, ih) = (i.width() as f32, i.height() as f32);
+        let k = (w as f32 / iw).max(h as f32 / ih) * e.2.clamp(1.0, 4.0);
+        let (cw, ch) = ((w as f32 / k).min(iw), (h as f32 / k).min(ih));
+        let (x, y) = ((e.0 * iw - cw / 2.0).clamp(0.0, iw - cw), (e.1 * ih - ch / 2.0).clamp(0.0, ih - ch));
+        i.crop_imm(x as u32, y as u32, (cw as u32).max(1), (ch as u32).max(1)).resize_to_fill(w, h, image::imageops::FilterType::Lanczos3)
+    };
     let mut s = vec![];
     if i.color().has_alpha() && i.to_rgba8().pixels().any(|p| p[3] < 255) {
         i.write_to(&mut std::io::Cursor::new(&mut s), image::ImageFormat::Png).map_err(|_| mal())?;
@@ -151,7 +170,7 @@ mod pruebas {
         let f = recortada(include_bytes!("../ui/icono.png").to_vec(), 40, 40, 20).unwrap();
         assert_eq!((f.width(), f.height(), f.as_slice()[0].a), (40, 40, 0));
         assert!(valida("a-1/avatar-2.png") && !valida("../x/y") && !valida("a/b?c") && !valida(""));
-        assert!(preparar(Path::new("ui/icono.png"), 256, 256).unwrap().1.len() < 3 << 20);
+        assert!(preparar(Path::new("ui/icono.png"), 256, 256, (0.2, 0.9, 2.5)).unwrap().1.len() < 3 << 20);
         let b = barras(&vec![0.5; 48_000]);
         assert!(b.len() == BARRAS && b[0] > 0.9 && barras(&[]).len() == BARRAS && tiempo(65.4) == "1:05");
     }

@@ -3488,12 +3488,13 @@ dependencies = [
 
 [[package]]
 name = "nucleo"
-version = "4.1.0"
+version = "4.2.0"
 dependencies = [
  "futures-util",
  "reqwest",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tokio",
  "tokio-tungstenite",
 ]
@@ -4796,7 +4797,7 @@ dependencies = [
 
 [[package]]
 name = "respawn"
-version = "4.1.0"
+version = "4.2.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -4822,7 +4823,7 @@ dependencies = [
 
 [[package]]
 name = "respawn_movil"
-version = "4.1.0"
+version = "4.2.0"
 dependencies = [
  "respawn",
  "slint",
@@ -5385,6 +5386,7 @@ dependencies = [
  "i-slint-backend-android-activity",
  "i-slint-backend-linuxkms",
  "i-slint-backend-selector",
+ "i-slint-backend-winit",
  "i-slint-common",
  "i-slint-core",
  "i-slint-core-macros",

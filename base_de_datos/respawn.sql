@@ -994,5 +994,651 @@ drop trigger if exists call_bot on public.messages;
 create trigger call_bot after insert or update of content on public.messages for each row execute function public.call_bot();
 
 commit;
+begin;
+
+-- ============================================================
+-- Comandos con / de RespawnIA
+-- ============================================================
+-- card: quién lo pidió, con qué comando y qué botones lleva. Solo lo pone el bot
+alter table public.messages add column if not exists card jsonb;
+alter table public.channels add column if not exists tts boolean not null default false;
+alter table public.bot_settings add column if not exists levels boolean not null default true, add column if not exists welcome boolean not null default true;
+grant update(levels,welcome) on public.bot_settings to authenticated;
+
+create table if not exists public.channel_members(
+  channel_id uuid references public.channels on delete cascade, user_id uuid references public.profiles on delete cascade, primary key(channel_id,user_id));
+create table if not exists public.bot_cards(
+  message_id bigint primary key references public.messages on delete cascade, kind text not null, data jsonb not null default '{}', ends timestamptz);
+create index if not exists bot_cards_fin on public.bot_cards(ends) where ends is not null;
+create table if not exists public.reminders(
+  id bigint generated always as identity primary key, user_id uuid not null references public.profiles on delete cascade,
+  channel_id uuid not null references public.channels on delete cascade, content text not null, at timestamptz not null);
+create index if not exists reminders_fecha on public.reminders(at);
+create table if not exists public.birthdays(
+  server_id uuid references public.servers on delete cascade, user_id uuid references public.profiles on delete cascade,
+  day int not null, month int not null, done int not null default 0, primary key(server_id,user_id));
+create table if not exists public.levels(
+  server_id uuid references public.servers on delete cascade, user_id uuid references public.profiles on delete cascade,
+  xp int not null default 0, last timestamptz not null default now(), primary key(server_id,user_id));
+create table if not exists public.level_roles(
+  server_id uuid references public.servers on delete cascade, level int, role_id uuid not null references public.roles on delete cascade, primary key(server_id,level));
+create table if not exists public.bot_jobs(
+  id bigint generated always as identity primary key, channel_id uuid not null references public.channels on delete cascade,
+  user_id uuid not null references public.profiles on delete cascade, kind text not null, data jsonb not null, at timestamptz not null default now(), done boolean not null default false);
+create table if not exists public.bot_uses(user_id uuid primary key references public.profiles on delete cascade, since timestamptz not null default now(), n int not null default 0);
+do $$ declare t text; begin
+  foreach t in array array['channel_members','bot_cards','reminders','birthdays','levels','level_roles','bot_jobs','bot_uses'] loop
+    execute format('alter table public.%I enable row level security',t);
+    execute format('revoke all on public.%I from anon, authenticated',t);
+  end loop;
+end $$;
+
+create or replace function public.see_channel(s uuid,c uuid,priv boolean) returns boolean language sql security definer stable set search_path='' as $$
+  select public.is_member(s) and (not priv or public.has_perm(s,'channels') or exists(
+    select 1 from public.channel_roles cr join public.member_roles m on m.role_id=cr.role_id
+    where cr.channel_id=c and m.user_id=auth.uid())
+    or exists(select 1 from public.channel_members cm where cm.channel_id=c and cm.user_id=auth.uid())) $$;
+
+create or replace function public.bot() returns uuid language sql immutable set search_path='' as $$ select 'b0700000-0000-4000-8000-000000000000'::uuid $$;
+create or replace function public.bot_name(u uuid) returns text language sql security definer stable set search_path='' as $$
+  select coalesce((select coalesce(nullif(display_name,''),username) from public.profiles where id=u),'alguien') $$;
+create or replace function public.bot_at(u uuid) returns text language sql security definer stable set search_path='' as $$
+  select '@'||coalesce((select username from public.profiles where id=u),'alguien') $$;
+create or replace function public.bot_day(d timestamptz,h boolean default false) returns text language sql stable set search_path='' as $$
+  select to_char(d at time zone 'Europe/Madrid',case when h then 'DD/MM HH24:MI' else 'DD/MM/YYYY' end) $$;
+create or replace function public.bot_post(c uuid,t text,card jsonb default null) returns bigint language sql security definer set search_path='' as $$
+  insert into public.messages(channel_id,user_id,content,card) values(c,public.bot(),left(t,2000),card) returning id $$;
+create or replace function public.bot_place(s uuid,k text) returns uuid language sql security definer stable set search_path='' as $$
+  select id from public.channels where server_id=s and lower(name) ~ k order by position limit 1 $$;
+create or replace function public.bot_time(t text) returns interval language plpgsql immutable set search_path='' as $$
+declare r text[]; i interval := '0'; hay boolean := false;
+begin
+  if t ~ '^\s*\d{1,6}\s*$' then return make_interval(mins=>trim(t)::int); end if;
+  for r in select regexp_matches(lower(t),'(\d{1,6})\s*(d|h|m|s)','g') loop
+    hay := true; i := i+(r[1]||case r[2] when 'd' then ' days' when 'h' then ' hours' when 'm' then ' minutes' else ' seconds' end)::interval;
+  end loop;
+  return case when hay then i end;
+end $$;
+create or replace function public.bot_level(xp int,out n int,out lleva int,out pide int) language plpgsql immutable set search_path='' as $$
+begin
+  n := 0; lleva := xp;
+  loop pide := 5*n*n+50*n+100; exit when lleva<pide; lleva := lleva-pide; n := n+1; end loop;
+end $$;
+create or replace function public.bot_bar(a numeric,b numeric,largo int) returns text language sql immutable set search_path='' as $$
+  select repeat('🟩',x)||repeat('⬛',largo-x) from (select case when b>0 then round(a/b*largo)::int else 0 end x) y $$;
+
+-- Lista de comandos. p: permiso; s: solo lo ve quien lo usa; o: opciones (t: tipo, r: obligatoria)
+create or replace function public.bot_specs() returns jsonb language sql immutable set search_path='' as $$ select '[
+{"n":"ayuda","d":"Qué puede hacer el bot","s":1},
+{"n":"normas","d":"Ver las normas del servidor","s":1},
+{"n":"nivel","d":"Ver tu nivel o el de otro usuario","o":[{"n":"usuario","d":"De quién","t":"usuario"}]},
+{"n":"top","d":"Ranking de niveles del servidor"},
+{"n":"cumple","d":"Guardar tu cumpleaños","s":1,"o":[{"n":"fecha","d":"Día/mes, ej.: 15/03","t":"palabra","r":1}]},
+{"n":"cumples","d":"Próximos cumpleaños del servidor"},
+{"n":"recordar","d":"Te recuerdo algo más tarde","s":1,"o":[{"n":"cuando","d":"Ej.: 10m, 2h, 1d","t":"palabra","r":1},{"n":"que","d":"Qué te recuerdo","t":"texto","r":1,"ma":500}]},
+{"n":"encuesta","d":"Crear una encuesta con botones","o":[{"n":"pregunta","d":"La pregunta","t":"texto","r":1,"ma":300},{"n":"opciones","d":"Separadas por |, ej.: Pizza | Tortilla","t":"texto","ma":1000},{"n":"horas","d":"Cuánto dura: 1-168, por defecto 24","t":"numero","mi":1,"ma":168},{"n":"multiple","d":"¿Se puede votar más de una?","t":"opcion","v":["sí","no"]}]},
+{"n":"userinfo","d":"Información de un usuario","o":[{"n":"usuario","d":"De quién","t":"usuario"}]},
+{"n":"serverinfo","d":"Información del servidor"},
+{"n":"resumen","d":"Resumen con IA de lo último que se ha hablado","o":[{"n":"mensajes","d":"Cuántos: 10-100, por defecto 50","t":"numero","mi":10,"ma":100}]},
+{"n":"traducir","d":"Traducir un texto con IA","o":[{"n":"texto","d":"Texto a traducir","t":"texto","r":1,"ma":1500},{"n":"idioma","d":"A qué idioma, por defecto español","t":"texto","ma":40}]},
+{"n":"8ball","d":"Pregúntale algo a la bola mágica","o":[{"n":"pregunta","d":"Tu pregunta","t":"texto","r":1,"ma":300}]},
+{"n":"dado","d":"Tirar un dado","o":[{"n":"caras","d":"Número de caras, por defecto 6","t":"numero","mi":2,"ma":1000}]},
+{"n":"moneda","d":"Cara o cruz"},
+{"n":"ppt","d":"Piedra, papel o tijera contra el bot","o":[{"n":"eleccion","d":"Tu jugada","t":"opcion","r":1,"v":["piedra","papel","tijera"]}]},
+{"n":"trivial","d":"Pregunta de trivial: el primero que acierte gana","o":[{"n":"tema","d":"Tema: historia, deportes, anime…","t":"texto","ma":100}]},
+{"n":"tts","d":"Leer en voz alta el chat a quien esté en la llamada","o":[{"n":"accion","d":"Qué hago","t":"opcion","r":1,"v":["entrar","salir","saltar"]}]},
+{"n":"warn","d":"Dar un aviso (con castigo por escalones)","p":"mute","o":[{"n":"usuario","d":"A quién","t":"usuario","r":1},{"n":"motivo","d":"Por qué","t":"texto","ma":200}]},
+{"n":"warns","d":"Ver los avisos de un usuario","p":"mute","s":1,"o":[{"n":"usuario","d":"De quién","t":"usuario","r":1}]},
+{"n":"quitarwarns","d":"Borrar todos los avisos de un usuario","p":"mute","s":1,"o":[{"n":"usuario","d":"De quién","t":"usuario","r":1}]},
+{"n":"mute","d":"Silenciar a un usuario","p":"mute","o":[{"n":"usuario","d":"A quién","t":"usuario","r":1},{"n":"minutos","d":"Por defecto 10","t":"numero","mi":1,"ma":40320},{"n":"motivo","d":"Por qué","t":"texto","ma":200}]},
+{"n":"unmute","d":"Quitar el silencio a un usuario","p":"mute","o":[{"n":"usuario","d":"A quién","t":"usuario","r":1}]},
+{"n":"kick","d":"Expulsar a un usuario","p":"kick","o":[{"n":"usuario","d":"A quién","t":"usuario","r":1},{"n":"motivo","d":"Por qué","t":"texto","ma":200}]},
+{"n":"ban","d":"Banear a un usuario y borrar sus mensajes de la última hora","p":"ban","o":[{"n":"usuario","d":"A quién","t":"usuario","r":1},{"n":"motivo","d":"Por qué","t":"texto","ma":200}]},
+{"n":"unban","d":"Quitar el ban a un usuario","p":"ban","s":1,"o":[{"n":"id","d":"Su nombre de usuario o su id","t":"palabra","r":1}]},
+{"n":"clear","d":"Borrar los últimos mensajes del canal","p":"messages","s":1,"o":[{"n":"cantidad","d":"Cuántos: 1-100","t":"numero","r":1,"mi":1,"ma":100}]},
+{"n":"sorteo","d":"Crear un sorteo","p":"messages","o":[{"n":"premio","d":"Qué se sortea","t":"texto","r":1,"ma":200},{"n":"duracion","d":"Ej.: 30m, 2h, 1d; por defecto 1h","t":"palabra"},{"n":"ganadores","d":"Cuántos: 1-20, por defecto 1","t":"numero","mi":1,"ma":20}]},
+{"n":"panelroles","d":"Mensaje con botones para coger rangos","p":"roles","o":[{"n":"titulo","d":"Título del mensaje","t":"texto","r":1,"ma":200},{"n":"rol1","d":"Rango","t":"rango","r":1},{"n":"rol2","d":"Rango","t":"rango"},{"n":"rol3","d":"Rango","t":"rango"},{"n":"rol4","d":"Rango","t":"rango"},{"n":"rol5","d":"Rango","t":"rango"}]},
+{"n":"panelverificacion","d":"Crear el botón de verificación","p":"server","o":[{"n":"rol","d":"Rango que se da al verificarse","t":"rango","r":1}]},
+{"n":"panelticket","d":"Publicar el panel de tickets con categorías","p":"server"},
+{"n":"rolnivel","d":"Dar un rango al llegar a un nivel","p":"roles","s":1,"o":[{"n":"nivel","d":"Nivel: 1-500","t":"numero","r":1,"mi":1,"ma":500},{"n":"rol","d":"Rango","t":"rango","r":1}]},
+{"n":"quitarrolnivel","d":"Quitar el rango automático de un nivel","p":"roles","s":1,"o":[{"n":"nivel","d":"Nivel","t":"numero","r":1,"mi":1,"ma":500}]},
+{"n":"probarbienvenida","d":"Ver cómo queda la bienvenida (contigo)","p":"server","s":1}
+]'::jsonb $$;
+
+-- Lo que puede usar quien pregunta en ese canal, con las órdenes / de los bots del servidor
+create or replace function public.bot_menu(c uuid) returns jsonb language plpgsql security definer stable set search_path='' as $$
+declare s uuid; l jsonb := '[]'; suyas jsonb;
+begin
+  select server_id into s from public.channels where id=c; if s is null or not coalesce(public.can_see(c),false) then return l; end if;
+  select coalesce(jsonb_agg(jsonb_build_object('n',n,'d',left(d,100),'b',b) order by n),'[]') into suyas from (
+    select distinct on (n) lower(substr(trim(split_part(x,'=',1)),2)) n,trim(substr(x,strpos(x,'=')+1)) d,public.bot_name(b.id) b
+    from public.bots b,lateral unnest(string_to_array(b.commands,chr(10))) x where b.server_id=s and x ~ '^/[^[:space:]=]+\s*=\s*\S' and public.bot_sees(b.id,c)) q;
+  if exists(select 1 from public.members where server_id=s and user_id=public.bot()) then
+    select coalesce(jsonb_agg(x||jsonb_build_object('b','RespawnIA') order by i),'[]') into l from jsonb_array_elements(public.bot_specs()) with ordinality z(x,i)
+      where (not x ? 'p' or public.has_perm(s,x->>'p')) and not exists(select 1 from jsonb_array_elements(suyas) y where y->>'n'=x->>'n');
+  end if;
+  return suyas||l;
+end $$;
+
+-- «nombre: valor», o los valores en orden. Los usuarios y rangos salen ya como id
+create or replace function public.bot_args(s uuid,cmd jsonb,t text) returns jsonb language plpgsql security definer stable set search_path='' as $$
+declare o jsonb := coalesce(cmd->'o','[]'); r jsonb := '{}'; x jsonb; k text; v text; tipo text; resto text; nombres text; trozos text[]; i int; bien boolean; id uuid; uso text;
+begin
+  select string_agg(e->>'n','|'),string_agg(case when e ? 'r' then '['||(e->>'n')||']' else '('||(e->>'n')||')' end,' ') into nombres,uso from jsonb_array_elements(o) e;
+  if nombres is null then return r; end if;
+  trozos := string_to_array(regexp_replace(translate(t,chr(1)||chr(2),''),'(^|\s)('||nombres||')\s*:\s*',chr(1)||'\2'||chr(2),'gi'),chr(1));
+  resto := trim(coalesce(trozos[1],''));
+  for i in 2..coalesce(array_length(trozos,1),1) loop
+    r := r||jsonb_build_object(lower(split_part(trozos[i],chr(2),1)),trim(split_part(trozos[i],chr(2),2)));
+  end loop;
+  for x in select * from jsonb_array_elements(o) loop
+    k := x->>'n'; tipo := x->>'t'; v := nullif(r->>k,'');
+    if v is null and resto<>'' then
+      if tipo in ('texto','rango') then v := resto; resto := '';
+      else
+        v := substring(resto from '^\S+');
+        bien := case tipo when 'numero' then v ~ '^\d+$' when 'opcion' then x->'v' ? lower(v) else true end;
+        if bien or x ? 'r' then resto := trim(substr(resto,length(v)+1)); else v := null; end if;
+      end if;
+    end if;
+    if v is null then
+      if x ? 'r' then raise exception 'Falta «%». Se usa así: /% %',k,cmd->>'n',uso; end if;
+      r := r-k; continue;
+    end if;
+    if tipo='numero' then
+      if v !~ '^\d{1,6}$' or v::int<(x->>'mi')::int or v::int>(x->>'ma')::int then raise exception '«%» tiene que ser un número entre % y %',k,x->>'mi',x->>'ma'; end if;
+    elsif tipo='texto' then
+      if char_length(v)>(x->>'ma')::int then raise exception '«%» puede tener % letras como mucho',k,x->>'ma'; end if;
+    elsif tipo='opcion' then
+      v := lower(v); if not x->'v' ? v then raise exception '«%» tiene que ser: %',k,(select string_agg(q,', ') from jsonb_array_elements_text(x->'v') q); end if;
+    elsif tipo='usuario' then
+      v := trim(leading '@' from v); id := null;
+      select p.id into id from public.profiles p where p.username=lower(v) or p.id::text=lower(v)
+        or (public.name_key(p.display_name)=public.name_key(v) and exists(select 1 from public.members m where m.server_id=s and m.user_id=p.id)) order by p.username=lower(v) desc limit 1;
+      if id is null then raise exception 'No conozco a «%»',v; end if; v := id::text;
+    elsif tipo='rango' then
+      v := trim(leading '@' from v); id := null;
+      select q.id into id from public.roles q where q.server_id=s and (lower(q.name)=lower(v) or q.id::text=lower(v)) order by q.position desc limit 1;
+      if id is null then raise exception 'No hay ningún rango que se llame «%»',v; end if; v := id::text;
+    end if;
+    r := r||jsonb_build_object(k,v);
+  end loop;
+  return r;
+end $$;
+
+-- Escalones de castigo: aviso, silencio de 10 minutos, de 1 hora y ban
+create or replace function public.bot_sanction(s uuid,u uuid,reason text) returns text language plpgsql security definer set search_path='' as $$
+declare n int; hecho text;
+begin
+  insert into public.warnings(server_id,user_id,reason) values(s,u,left(bot_sanction.reason,200));
+  select count(*) into n from public.warnings w where w.server_id=s and w.user_id=u and w.at>now()-interval '30 days';
+  if n>=4 then
+    insert into public.bans values(s,u) on conflict do nothing; delete from public.members where server_id=s and user_id=u; hecho := 'baneado';
+  elsif n>=2 then
+    update public.members set muted_until=greatest(muted_until,now()+case n when 2 then interval '10 minutes' else interval '1 hour' end) where server_id=s and user_id=u;
+    hecho := case n when 2 then 'silenciado 10 minutos' else 'silenciado 1 hora' end;
+  else hecho := 'avisado'; end if;
+  perform public.note(s,'bot: '||hecho||' ('||left(bot_sanction.reason,100)||')',(select username from public.profiles where id=u));
+  return 'Aviso '||least(n,4)||'/4: '||hecho;
+end $$;
+create or replace function public.bot_punish(k text,m bigint,reason text) returns void language plpgsql security definer set search_path='' as $$
+declare u uuid; c uuid; s uuid; q text;
+begin
+  perform public.bot_ok(k);
+  select coalesce(case when x.user_id=public.bot() then (x.card->>'by')::uuid end,x.user_id),x.channel_id,ch.server_id into u,c,s from public.messages x join public.channels ch on ch.id=x.channel_id where x.id=m;
+  if s is null or u=public.bot() or public.is_staff(s,u) then return; end if;
+  select username into q from public.profiles where id=u;
+  delete from public.messages where id=m;
+  if not exists(select 1 from public.members where server_id=s and user_id=u) then return; end if;
+  perform public.bot_say(k,c,'⚠️ @'||q||', mensaje borrao. Motivo: '||left(bot_punish.reason,100)||'. '||public.bot_sanction(s,u,bot_punish.reason)||'.');
+end $$;
+create or replace function public.bot_can(s uuid,u uuid) returns void language plpgsql security definer stable set search_path='' as $$
+begin
+  if u=auth.uid() then raise exception 'No te puedes castigar a ti mismo, hombre 😅'; end if;
+  if u=public.bot() then raise exception '¿A mí? Ni de broma 😏'; end if;
+  if not exists(select 1 from public.members where server_id=s and user_id=u) then raise exception 'Ese usuario no está en el servidor'; end if;
+  if public.top_role(s,u)>=public.top_role(s,auth.uid()) then raise exception 'Ese usuario tiene un rango igual o más alto que el tuyo'; end if;
+end $$;
+create or replace function public.bot_can_role(r uuid) returns text language plpgsql security definer stable set search_path='' as $$
+declare x public.roles;
+begin
+  select * into x from public.roles where id=r;
+  if x.position>=public.top_role(x.server_id,auth.uid()) then raise exception 'El rango «%» está por encima del tuyo',x.name; end if;
+  return x.name;
+end $$;
+
+create or replace function public.bot_poll(d jsonb,fin timestamptz,cerrada boolean) returns text language sql stable set search_path='' as $$
+  select '📊 **'||(d->>'q')||'**'||chr(10)||string_agg(chr(10)||'**'||o||'**'||chr(10)||public.bot_bar(n,t,10)||' '||n||case when t>0 then ' ('||round(n*100.0/t)||' %)' else '' end,'' order by i)
+    ||chr(10)||chr(10)||case when cerrada then '🔒 Encuesta cerrada' else 'Termina el '||public.bot_day(fin,true)||case when (d->>'m')::boolean then ' · se puede votar más de una' else '' end end||' · '||max(p)||case when max(p)=1 then ' persona' else ' personas' end
+  from (select o,i,(select count(*) from jsonb_each(d->'v') e where e.value @> to_jsonb((i-1)::int)) n,(select count(*) from jsonb_each(d->'v') e,jsonb_array_elements(e.value)) t,
+    (select count(*) from jsonb_each(d->'v') e where e.value<>'[]') p from jsonb_array_elements_text(d->'o') with ordinality z(o,i)) q $$;
+create or replace function public.bot_raffle(d jsonb,fin timestamptz) returns text language sql stable set search_path='' as $$
+  select '🎉 **SORTEO: '||(d->>'premio')||'**'||chr(10)||'¡Pulsa el botón pa participar, miarma!'||chr(10)||chr(10)||'⏰ Termina el '||public.bot_day(fin,true)||chr(10)||'👥 Participantes: **'||jsonb_array_length(d->'u')||'**'
+    ||chr(10)||(d->>'n')||case when d->>'n'='1' then ' ganador' else ' ganadores' end||' · Organiza: '||(d->>'de') $$;
+create or replace function public.bot_quiz(c uuid,u uuid,q jsonb) returns void language plpgsql security definer set search_path='' as $$
+declare m bigint; banco jsonb := '[["¿Cuál es la capital de Andalucía?","Málaga","Sevilla","Granada","Córdoba",1],["¿Cuántos planetas tiene el sistema solar?","7","8","9","10",1],["¿En qué ciudad está la Alhambra?","Granada","Sevilla","Jaén","Almería",0],["¿Cuál es el río más largo de la península ibérica?","Ebro","Guadalquivir","Tajo","Duero",2],["¿Qué gas usan las plantas para hacer la fotosíntesis?","Oxígeno","Nitrógeno","CO₂","Helio",2],["¿Quién pintó el Guernica?","Dalí","Velázquez","Goya","Picasso",3],["¿Cuántos jugadores tiene un equipo de fútbol en el campo?","9","10","11","12",2],["¿Cuál es el animal terrestre más rápido?","León","Guepardo","Caballo","Gacela",1],["¿En qué año llegó el ser humano a la Luna?","1965","1969","1972","1980",1],["¿Cuál es el océano más grande?","Atlántico","Índico","Ártico","Pacífico",3],["¿Qué ingrediente NO lleva el gazpacho clásico?","Tomate","Pepino","Patata","Ajo",2],["¿Qué elemento químico tiene el símbolo «O»?","Oro","Osmio","Oxígeno","Ozono",2]]';
+begin
+  if jsonb_typeof(q->'opciones') is distinct from 'array' or jsonb_array_length(q->'opciones')<>4 or coalesce(q->>'pregunta','')='' or coalesce(q->>'correcta','') !~ '^[0-3]$' then
+    q := banco->floor(random()*12)::int; q := jsonb_build_object('pregunta',q->0,'opciones',jsonb_build_array(q->1,q->2,q->3,q->4),'correcta',q->5);
+  end if;
+  m := public.bot_post(c,'🧠 **Trivial**'||chr(10)||'**'||left(q->>'pregunta',250)||'**'||chr(10)||(select string_agg(chr(10)||'**'||chr(64+i::int)||')** '||left(o,75),'' order by i) from jsonb_array_elements_text(q->'opciones') with ordinality z(o,i))
+    ||chr(10)||chr(10)||'⏰ Tenéis 30 segundos. ¡Solo un intento por persona!',
+    jsonb_build_object('by',u,'cmd','trivial','buttons',(select jsonb_agg(jsonb_build_object('id',i::text,'t',chr(65+i),'c','azul') order by i) from generate_series(0,3) i)));
+  insert into public.bot_cards values(m,'trivial',jsonb_build_object('bien',(q->>'correcta')::int,'o',q->'opciones','u','[]'::jsonb),now()+interval '30 seconds');
+end $$;
+create or replace function public.bot_welcome(s uuid,u uuid,c uuid) returns void language sql security definer set search_path='' as $$
+  select public.bot_post(c,'¡Bienvenío '||public.bot_at(u)||', miarma! 🎉 Ya somos '||(select count(*) from public.members m join public.profiles p on p.id=m.user_id where m.server_id=s and not p.is_bot)
+    ||' en **'||(select name from public.servers where id=s)||'**. Échale un ojillo a las normas con /normas y, si tienes cualquier duda, mencióname y te echo una mano 😄') $$;
+
+create or replace function public.bot_run(c uuid,t text) returns jsonb language plpgsql security definer set search_path='' as $$
+declare u uuid := auth.uid(); s uuid; n text; cmd jsonb; a jsonb; v uuid; m bigint; k int; e int; q text; tarj jsonb; lim interval; r record; ops text[]; cfg public.bot_config; l text := chr(10); solo jsonb := '{}';
+begin
+  select server_id into s from public.channels where id=c;
+  if u is null or s is null or not public.can_see(c) or not exists(select 1 from public.members where server_id=s and user_id=public.bot()) then return null; end if;
+  n := lower(substring(t from '^/([^[:space:]]+)'));
+  select x into cmd from jsonb_array_elements(public.bot_specs()) x where x->>'n'=n;
+  if cmd is null or exists(select 1 from public.bots b,lateral unnest(string_to_array(b.commands,l)) x where b.server_id=s and lower(trim(split_part(x,'=',1)))='/'||n and public.bot_sees(b.id,c)) then return null; end if;
+  if cmd ? 'p' and not public.has_perm(s,cmd->>'p') then raise exception 'No tienes permiso para usar /%',n; end if;
+  if not cmd ? 's' and not public.can_write(c) then raise exception 'No puedes escribir en este canal'; end if;
+  a := public.bot_args(s,cmd,trim(substr(t,length(n)+2)));
+  insert into public.bot_uses(user_id,n) values(u,1) on conflict(user_id) do update set n=case when public.bot_uses.since<now()-interval '30 seconds' then 1 else public.bot_uses.n+1 end,
+    since=case when public.bot_uses.since<now()-interval '30 seconds' then now() else public.bot_uses.since end returning public.bot_uses.n into k;
+  if k>10 then raise exception 'Para el carro, miarma. Espera medio minuto'; end if;
+  tarj := jsonb_build_object('by',u,'cmd',n); v := (a->>'usuario')::uuid; q := coalesce(a->>'motivo','Sin motivo');
+
+  if n='ayuda' then return jsonb_build_object('t','🤖 **Lo que sé hacer, miarma**'||l||'**Hablar:** mencióname con @bot_respawn y te contesto (en andaluz, claro).'||l||'**Comandos:** escribe / y elige.'||l
+    ||'**Moderación automática:** borro insultos, spam y estafas. 1.º aviso → 2.º silencio de 10 min → 3.º de 1 h → 4.º ban.'||l||l||'**Niveles:** ganas XP hablando. `/nivel` `/top`'||l||'**Juegos:** `/trivial` `/8ball` `/dado` `/moneda` `/ppt`'||l
+    ||'**Útiles:** `/recordar` `/cumple` `/cumples` `/encuesta` `/userinfo` `/serverinfo` `/normas`'||l||'**Voz:** `/tts entrar` lee en voz alta el chat de la llamada'||l||'**IA:** `/resumen` `/traducir`'||l||l
+    ||'**Moderadores:** `/warn` `/warns` `/quitarwarns` `/mute` `/unmute` `/kick` `/ban` `/unban` `/clear` `/sorteo`'||l||'**Admins:** `/panelroles` `/panelverificacion` `/panelticket` `/rolnivel` `/quitarrolnivel` `/probarbienvenida`');
+  elsif n='normas' then
+    select nullif(trim(rules),'') into q from public.bot_settings where server_id=s;
+    return jsonb_build_object('t',case when q is null then 'Este servidor no tiene normas escritas, illo. Se ponen en los ajustes del servidor, en «Bot».' else '📜 **Normas de '||(select name from public.servers where id=s)||'**'||l||q end);
+  elsif n='nivel' then
+    v := coalesce(v,u); select coalesce(max(xp),0) into k from public.levels where server_id=s and user_id=v;
+    select * into r from public.bot_level(k);
+    perform public.bot_post(c,'**'||public.bot_name(v)||'** · **nivel '||r.n||'** · '||case when k>0 then 'puesto n.º '||(select count(*)+1 from public.levels where server_id=s and xp>k) else 'sin puesto' end||l||public.bot_bar(r.lleva,r.pide,12)||l||r.lleva||' / '||r.pide||' XP (total '||k||')',tarj);
+  elsif n='top' then
+    select string_agg(case i when 1 then '🥇' when 2 then '🥈' when 3 then '🥉' else '**'||i||'.**' end||' '||public.bot_name(user_id)||' — nivel '||(public.bot_level(xp)).n||' ('||xp||' XP)',l order by i) into q
+      from (select user_id,xp,row_number() over(order by xp desc,user_id) i from public.levels where server_id=s order by xp desc limit 10) z;
+    perform public.bot_post(c,coalesce('🏆 **Top de '||(select name from public.servers where id=s)||'**'||l||q,'Todavía no ha hablao nadie, ¡a darle a la lengua! 🗣️'),tarj);
+  elsif n='cumple' then
+    ops := regexp_match(a->>'fecha','^(\d{1,2})[/.-](\d{1,2})');
+    begin if ops is null then raise exception 'x'; end if; perform make_date(2024,ops[2]::int,ops[1]::int);
+    exception when others then raise exception 'Fecha no válida. Ponla así: 15/03 (día/mes)'; end;
+    insert into public.birthdays(server_id,user_id,day,month) values(s,u,ops[1]::int,ops[2]::int) on conflict(server_id,user_id) do update set day=excluded.day,month=excluded.month,done=0;
+    return jsonb_build_object('t','🎂 ¡Apuntao! Te felicitaré el '||ops[1]::int||'/'||ops[2]::int||'.');
+  elsif n='cumples' then
+    select string_agg('🎂 '||public.bot_name(user_id)||' — '||day||'/'||month||' '||case when d=0 then '**¡HOY!**' when d=1 then '(mañana)' else '(en '||d||' días)' end,l order by d) into q from (
+      select b.*,(case when f>=hoy then f else public.bot_date(extract(year from hoy)::int+1,month,day) end-hoy) d from (select x.*,(now() at time zone 'Europe/Madrid')::date hoy,
+        public.bot_date(extract(year from now() at time zone 'Europe/Madrid')::int,x.month,x.day) f from public.birthdays x where x.server_id=s) b order by d limit 10) z;
+    perform public.bot_post(c,coalesce('**Próximos cumpleaños:**'||l||q,'Nadie ha apuntao su cumple todavía. Usa /cumple 15/03 🎂'),tarj);
+  elsif n='recordar' then
+    lim := public.bot_time(a->>'cuando');
+    if lim is null or lim<interval '10 seconds' or lim>interval '365 days' then raise exception 'Tiempo no válido. Usa algo como 10m, 2h o 1d (máximo 1 año)'; end if;
+    if (select count(*) from public.reminders where user_id=u)>=25 then raise exception 'Ya tienes 25 recordatorios pendientes'; end if;
+    insert into public.reminders(user_id,channel_id,content,at) values(u,c,a->>'que',now()+lim);
+    return jsonb_build_object('t','⏰ ¡Hecho! Te lo recuerdo el '||public.bot_day(now()+lim,true)||'.');
+  elsif n='encuesta' then
+    select array_agg(trim(x)) into ops from unnest(string_to_array(coalesce(a->>'opciones','Sí | No'),'|')) x where trim(x)<>'';
+    if coalesce(array_length(ops,1),0) not between 2 and 10 then raise exception 'Pon entre 2 y 10 opciones separadas por |, ej.: Pizza | Hamburguesa'; end if;
+    if exists(select 1 from unnest(ops) x where char_length(x)>55) then raise exception 'Cada opción puede tener 55 letras como mucho'; end if;
+    lim := make_interval(hours=>coalesce(a->>'horas','24')::int);
+    a := jsonb_build_object('q',a->>'pregunta','o',to_jsonb(ops),'m',coalesce(a->>'multiple','no')='sí','v','{}'::jsonb);
+    m := public.bot_post(c,public.bot_poll(a,now()+lim,false),tarj||jsonb_build_object('buttons',(select jsonb_agg(jsonb_build_object('id',(i-1)::text,'t',o,'c','gris') order by i) from unnest(ops) with ordinality z(o,i))));
+    insert into public.bot_cards values(m,'encuesta',a,now()+lim);
+  elsif n='userinfo' then
+    v := coalesce(v,u);
+    select '👤 **'||public.bot_name(v)||'** (@'||p.username||')'||l||'Bot: '||case when p.is_bot then 'sí' else 'no' end||coalesce(l||'Cuenta creada: '||public.bot_day((to_jsonb(z)->>'created_at')::timestamptz),'')
+      ||coalesce(l||'Entró al servidor: '||public.bot_day((select joined_at from public.members where server_id=s and user_id=v)),'')
+      ||l||'Rangos: '||coalesce((select string_agg(o.name,', ' order by o.position desc) from public.member_roles x join public.roles o on o.id=x.role_id where x.server_id=s and x.user_id=v),'ninguno') into q
+      from public.profiles p join auth.users z on z.id=p.id where p.id=v;
+    perform public.bot_post(c,q,tarj);
+  elsif n='serverinfo' then
+    select '🏠 **'||x.name||'**'||coalesce(l||nullif(x.description,''),'')||l||'Dueño: '||public.bot_name(x.owner)||l||'Miembros: '||(select count(*) from public.members where server_id=s)
+      ||l||'Canales: 💬 '||(select count(*) from public.channels where server_id=s and kind<>'voz')||' · 🔊 '||(select count(*) from public.channels where server_id=s and kind='voz')||l||'Rangos: '||(select count(*) from public.roles where server_id=s)
+      ||coalesce(l||'Creado: '||public.bot_day((select min(joined_at) from public.members where server_id=s and user_id=x.owner)),'') into q from public.servers x where x.id=s;
+    perform public.bot_post(c,q,tarj);
+  elsif n in ('resumen','traducir','trivial') then
+    select * into cfg from public.bot_config where url is not null;
+    if n='trivial' and (cfg.url is null or a->>'tema' is null) then perform public.bot_quiz(c,u,null); return solo; end if;
+    if cfg.url is null then raise exception 'La IA no está disponible ahora mismo'; end if;
+    if (select count(*) from public.bot_jobs where user_id=u and at>now()-interval '1 hour')>=15 then raise exception 'Has usado mucho la IA. Prueba dentro de un rato'; end if;
+    if n='resumen' then
+      select string_agg(public.bot_name(user_id)||': '||content,l order by id) into q from (select x.id,x.user_id,x.content from public.messages x join public.profiles p on p.id=x.user_id
+        where x.channel_id=c and x.content<>'' and not p.is_bot order by x.id desc limit coalesce(a->>'mensajes','50')::int) z;
+      if q is null then raise exception 'No hay ná que resumir, aquí no ha hablao nadie 🦗'; end if;
+      a := jsonb_build_object('texto',right(q,8000),'n',coalesce(a->>'mensajes','50'));
+    end if;
+    insert into public.bot_jobs(channel_id,user_id,kind,data) values(c,u,n,a) returning id into m;
+    begin perform net.http_post(url:=cfg.url,body:=jsonb_build_object('orden',m),headers:=jsonb_build_object('Content-Type','application/json','x-bot-key',cfg.key));
+    exception when others then raise exception 'La IA no está disponible ahora mismo'; end;
+    return jsonb_build_object('t','🤔 Dame un momentillo…');
+  elsif n='8ball' then
+    perform public.bot_post(c,'🎱 **'||(a->>'pregunta')||'**'||l||(array['Sí, miarma, sin duda ninguna.','Ojú, pos claro que sí.','Tiene toa la pinta de que sí.','Ni de coña, illo.','Mmm… yo diría que no.','Pregúntame luego, que ahora estoy echando la siesta 😴',
+      'Eso ni la Giralda lo sabe.','Seguro seguro, como que me llamo RespawnIA.','Ni lo sueñes, chiquillo.','Puede ser… o puede que no. ¡Qué intriga!','Las cartas dicen que sí, y las cartas no mienten.','Ay, mejor no te lo digo…'])[1+floor(random()*12)::int],tarj);
+  elsif n='dado' then
+    k := coalesce(a->>'caras','6')::int; perform public.bot_post(c,'🎲 Ha salío un **'||1+floor(random()*k)::int||'** (dado de '||k||')',tarj);
+  elsif n='moneda' then perform public.bot_post(c,case when random()<0.5 then '🪙 ¡**Cara**!' else '🪙 ¡**Cruz**!' end,tarj);
+  elsif n='ppt' then
+    k := array_position(array['piedra','papel','tijera'],a->>'eleccion')-1; e := floor(random()*3)::int; ops := array['🪨','📄','✂️'];
+    perform public.bot_post(c,public.bot_name(u)||': '||ops[k+1]||' · Yo: '||ops[e+1]||l||case (k-e+3)%3 when 0 then '¡Empate! 🤝' when 1 then '¡Me has ganao, qué arte! 🎉' else '¡Te gané, miarma! 😎' end,tarj);
+  elsif n='tts' then
+    if not public.can_call(c) then raise exception 'No puedes usar la voz en este canal'; end if;
+    if a->>'accion'<>'saltar' then update public.channels set tts=(a->>'accion'='entrar') where id=c; end if;
+    perform public.bot_post(c,case a->>'accion' when 'entrar' then '🔊 Leeré en voz alta lo que se escriba aquí a quien esté en la llamada de este canal. Para parar: /tts salir' when 'salir' then '🔇 Vale, ya me callo.' else '⏭️ Mensaje saltao.' end,tarj);
+  elsif n='warn' then perform public.bot_can(s,v); q := '⚠️ '||public.bot_at(v)||': '||q||'. '||public.bot_sanction(s,v,q)||'.'; perform public.bot_post(c,q,tarj);
+  elsif n='warns' then
+    select string_agg(i||'. '||public.bot_day(at,true)||' — '||reason,l order by i) into q from (select at,reason,row_number() over(order by at) i from public.warnings where server_id=s and user_id=v and at>now()-interval '30 days') z;
+    return jsonb_build_object('t',coalesce('📋 **Avisos de '||public.bot_name(v)||'**'||l||q,public.bot_name(v)||' está limpito, ni un aviso ✨'));
+  elsif n='quitarwarns' then
+    if v=u then raise exception 'No puedes borrar tus propios avisos'; end if;
+    delete from public.warnings where server_id=s and user_id=v; perform public.note(s,'borrar avisos',(select username from public.profiles where id=v));
+    return jsonb_build_object('t','🧽 Avisos de '||public.bot_name(v)||' borrados.');
+  elsif n in ('mute','unmute') then
+    perform public.bot_can(s,v); k := case n when 'mute' then coalesce(a->>'minutos','10')::int else 0 end; perform public.mute_member(s,v,k);
+    perform public.bot_post(c,case when k>0 then '🤐 '||public.bot_at(v)||' silenciado '||k||' min. Motivo: '||q else '🔊 '||public.bot_at(v)||' ya puede hablar.' end,tarj);
+  elsif n='kick' then
+    perform public.bot_can(s,v); delete from public.members where server_id=s and user_id=v;
+    perform public.bot_post(c,'👢 **'||public.bot_name(v)||'** expulsado. Motivo: '||q,tarj);
+  elsif n='ban' then
+    perform public.bot_can(s,v); perform public.ban_member(s,v);
+    delete from public.messages x using public.channels ch where ch.id=x.channel_id and ch.server_id=s and x.user_id=v and x.created_at>now()-interval '1 hour';
+    perform public.bot_post(c,'🔨 **'||public.bot_name(v)||'** baneado. Motivo: '||q,tarj);
+  elsif n='unban' then
+    q := lower(trim(leading '@' from a->>'id')); select b.user_id into v from public.bans b join public.profiles p on p.id=b.user_id where b.server_id=s and (p.username=q or p.id::text=q);
+    if v is null then raise exception 'Ese usuario no está baneado'; end if;
+    delete from public.bans where server_id=s and user_id=v; perform public.note(s,'quitar ban',(select username from public.profiles where id=v));
+    return jsonb_build_object('t','✅ '||public.bot_name(v)||' ya puede volver a entrar.');
+  elsif n='clear' then
+    with x as (delete from public.messages where id in (select id from public.messages where channel_id=c order by id desc limit (a->>'cantidad')::int) returning 1) select count(*) into k from x;
+    perform public.note(s,'borrar '||k||' mensajes',(select name from public.channels where id=c));
+    return jsonb_build_object('t','🧹 He borrao '||k||case when k=1 then ' mensaje.' else ' mensajes.' end);
+  elsif n='sorteo' then
+    lim := public.bot_time(coalesce(a->>'duracion','1h'));
+    if lim is null or lim<interval '10 seconds' or lim>interval '30 days' then raise exception 'Duración no válida. Usa algo como 30m, 2h o 1d (máximo 30 días)'; end if;
+    a := jsonb_build_object('premio',a->>'premio','n',coalesce(a->>'ganadores','1')::int,'de',public.bot_name(u),'u','[]'::jsonb);
+    m := public.bot_post(c,public.bot_raffle(a,now()+lim),tarj||'{"buttons":[{"id":"yo","t":"🎉 Participar","c":"verde"}]}');
+    insert into public.bot_cards values(m,'sorteo',a,now()+lim);
+  elsif n='panelroles' then
+    select array_agg(distinct x) into ops from unnest(array[a->>'rol1',a->>'rol2',a->>'rol3',a->>'rol4',a->>'rol5']) x where x is not null;
+    select '🎭 **'||(a->>'titulo')||'**'||l||'Pulsa un botón pa coger o quitarte el rango:'||string_agg(l||'• '||z.t,''),jsonb_agg(jsonb_build_object('id',z.x,'t',z.t,'c','gris')) into q,a from (select x,public.bot_can_role(x::uuid) t from unnest(ops) x) z;
+    m := public.bot_post(c,q,tarj||jsonb_build_object('buttons',a)); insert into public.bot_cards values(m,'roles',to_jsonb(ops));
+  elsif n='panelverificacion' then
+    q := public.bot_can_role((a->>'rol')::uuid);
+    m := public.bot_post(c,'✅ **Verificación**'||l||'Pulsa el botón pa verificarte y entrar al servidor. ¡Bienvenío!',tarj||'{"buttons":[{"id":"ya","t":"✅ Verificarme","c":"verde"}]}');
+    insert into public.bot_cards values(m,'verificar',jsonb_build_object('rol',a->>'rol'));
+    return jsonb_build_object('t','✅ Panel creado. Para que sirva, haz privados los demás canales y márcales el rango «'||q||'».');
+  elsif n='panelticket' then
+    m := public.bot_post(c,'🔨 **Soporte general**'||l||'✦ **¿NECESITAS AYUDA?** ✦'||l||'Pulsa el botón de la categoría que corresponda a tu situación y un miembro del equipo te atenderá lo antes posible.'||l||l||'**¿Cómo funciona?**'||l
+      ||'1. Pulsa el botón de la categoría adecuada.'||l||'2. Describe tu problema en el formulario.'||l||'3. Se abrirá un canal privado solo para ti y el equipo.'||l||'4. Espera a que alguien del equipo reclame tu ticket.'||l||l
+      ||'**⚠️ Recomendaciones**'||l||'• Explica tu problema con claridad y aporta pruebas.'||l||'• Trata al equipo con respeto.'||l||'• No abras varios tickets por lo mismo.'||l||l||'**⛔** El spam o abrir tickets sin motivo puede acabar en sanción.',
+      tarj||'{"buttons":[{"id":"reporte","t":"🚨 Reporte","c":"rojo"},{"id":"duda","t":"⁉️ Duda","c":"azul"},{"id":"postulacion","t":"📋 Postulación","c":"verde"},{"id":"estafador","t":"🦹 Estafador","c":"rojo"}]}');
+    insert into public.bot_cards values(m,'tickets');
+  elsif n='rolnivel' then
+    q := public.bot_can_role((a->>'rol')::uuid);
+    insert into public.level_roles values(s,(a->>'nivel')::int,(a->>'rol')::uuid) on conflict(server_id,level) do update set role_id=excluded.role_id;
+    return jsonb_build_object('t','✅ Quien llegue a **nivel '||(a->>'nivel')||'** recibirá el rango «'||q||'».');
+  elsif n='quitarrolnivel' then
+    delete from public.level_roles where server_id=s and level=(a->>'nivel')::int;
+    return jsonb_build_object('t',case when found then '✅ Quitado el rango del nivel ' else 'No había ningún rango en el nivel ' end||(a->>'nivel')||'.');
+  elsif n='probarbienvenida' then
+    v := public.bot_place(s,'bienvenid|welcome'); if v is null then raise exception 'No encuentro ningún canal con «bienvenida» en el nombre'; end if;
+    perform public.bot_welcome(s,u,v); return jsonb_build_object('t','✅ Mira el canal '||(select name from public.channels where id=v)||'.');
+  end if;
+  return solo;
+end $$;
+create or replace function public.bot_date(y int,m int,d int) returns date language sql immutable set search_path='' as $$
+  select case when m=2 and d=29 and not ((y%4=0 and y%100<>0) or y%400=0) then make_date(y,3,1) else make_date(y,m,d) end $$;
+
+create or replace function public.bot_ticket(k text) returns jsonb language sql immutable set search_path='' as $$ select ('{
+"reporte":{"t":"🚨 Reporte","q":"¿A quién reportas y qué ha pasado?","i":"Explica lo que ha pasado y sube las pruebas que tengas."},
+"duda":{"t":"⁉️ Duda","q":"¿Cuál es tu duda?","i":"Cuéntanos tu duda con detalle y te respondemos lo antes posible."},
+"estafador":{"t":"🦹 Estafador","q":"¿Quién te ha estafado y cómo?","i":"Indica quién te ha estafado, qué ha pasado y sube todas las pruebas que tengas."},
+"postulacion":{"t":"📋 Postulación","i":"Has completado el formulario para ser Helper. Un administrador lo revisará y hablará contigo aquí.","l":["¿Cuántos años tienes y cuánto tiempo llevas en el servidor?","¿Has sido helper, moderador o administrador en otro servidor? Cuéntanos tu experiencia","¿Por qué te gustaría formar parte del equipo?","¿Cuánto tiempo podrías dedicarle al servidor cada día?","¿Qué cualidades debería tener un buen helper?","Si dos miembros discuten y la cosa se pone fea, ¿cómo actuarías?","Si un amigo tuyo incumple las normas, ¿lo tratarías igual que a cualquiera? ¿Por qué?","¿Qué harías si te faltan al respeto mientras intentas ayudar?","Si no sabes resolver una duda, ¿qué harías?","¿Qué podrías aportar y por qué deberíamos elegirte a ti?"]}
+}'::jsonb)->k $$;
+
+create or replace function public.bot_press(m bigint,b text,v jsonb default null) returns jsonb language plpgsql security definer set search_path='' as $$
+declare u uuid := auth.uid(); x public.messages; t public.bot_cards; s uuid; r jsonb; q text; k int; dentro boolean; l text := chr(10); cat uuid; ch uuid; cm public.bot_cards; f jsonb; n bigint;
+begin
+  select * into x from public.messages where id=m and user_id=public.bot();
+  if u is null or x.id is null or not coalesce(public.can_see(x.channel_id),false) then raise exception 'Ese botón ya no funciona'; end if;
+  select server_id into s from public.channels where id=x.channel_id;
+  select * into t from public.bot_cards where message_id=m for update;
+  if t.message_id is null then raise exception 'Eso ya ha terminao, illo'; end if;
+  if t.ends<=now() then perform public.bot_end(m); return '{"t":"Eso ya ha terminao, illo."}'; end if;
+
+  if t.kind='encuesta' then
+    if b !~ '^\d$' or b::int>=jsonb_array_length(t.data->'o') then return null; end if;
+    r := coalesce(t.data->'v'->u::text,'[]'); dentro := r @> to_jsonb(b::int);
+    r := case when dentro then (select coalesce(jsonb_agg(e),'[]') from jsonb_array_elements(r) e where e<>to_jsonb(b::int)) when (t.data->>'m')::boolean then r||to_jsonb(b::int) else jsonb_build_array(b::int) end;
+    t.data := jsonb_set(t.data,array['v',u::text],r); update public.bot_cards set data=t.data where message_id=m;
+    update public.messages set content=public.bot_poll(t.data,t.ends,false) where id=m;
+    return jsonb_build_object('t',case when dentro then 'Voto quitao.' else '✅ Has votao «'||(t.data->'o'->>b::int)||'». Pulsa otra vez pa quitarlo.' end);
+  elsif t.kind='sorteo' then
+    dentro := t.data->'u' ? u::text;
+    t.data := jsonb_set(t.data,'{u}',case when dentro then (t.data->'u')-u::text else (t.data->'u')||to_jsonb(u::text) end); update public.bot_cards set data=t.data where message_id=m;
+    update public.messages set content=public.bot_raffle(t.data,t.ends) where id=m;
+    return jsonb_build_object('t',case when dentro then 'Te has salío del sorteo 👋' else '¡Apuntao! Mucha suerte, miarma 🍀 (pulsa otra vez pa salirte)' end);
+  elsif t.kind='trivial' then
+    if b !~ '^[0-3]$' then return null; end if;
+    if t.data->'u' ? u::text then return '{"t":"Ya has respondío, ¡no hagas trampas! 😏"}'; end if;
+    if b::int<>(t.data->>'bien')::int then
+      update public.bot_cards set data=jsonb_set(data,'{u}',(data->'u')||to_jsonb(u::text)) where message_id=m;
+      return '{"t":"❌ ¡Fallaste, miarma! Ya no puedes responder más."}';
+    end if;
+    perform public.bot_end(m,u); return null;
+  elsif t.kind='roles' then
+    if not t.data ? b then return null; end if;
+    select name into q from public.roles where id=b::uuid and server_id=s; if q is null then return '{"t":"Ese rango ya no existe."}'; end if;
+    delete from public.member_roles where server_id=s and user_id=u and role_id=b::uuid;
+    if found then return jsonb_build_object('t','➖ Te he quitao el rango **'||q||'**.'); end if;
+    insert into public.member_roles(server_id,user_id,role_id) values(s,u,b::uuid);
+    return jsonb_build_object('t','➕ Te he dao el rango **'||q||'**.');
+  elsif t.kind='verificar' then
+    if not exists(select 1 from public.roles where id=(t.data->>'rol')::uuid and server_id=s) then return '{"t":"Ese rango ya no existe."}'; end if;
+    insert into public.member_roles(server_id,user_id,role_id) values(s,u,(t.data->>'rol')::uuid) on conflict do nothing;
+    return jsonb_build_object('t',case when found then '✅ ¡Verificao! Bienvenío al servidor 🎉' else 'Ya estás verificao, miarma 😉' end);
+  elsif t.kind='tickets' then
+    f := public.bot_ticket(b); if f is null then return null; end if;
+    if exists(select 1 from public.bot_cards y join public.messages z on z.id=y.message_id join public.channels h on h.id=z.channel_id where y.kind='ticket' and h.server_id=s and y.data->>'u'=u::text and y.data->>'k'=b)
+      then return jsonb_build_object('t','Ya tienes abierto un ticket de '||(f->>'t')||'. Lo verás en la lista de canales.'); end if;
+    if v is null then
+      return jsonb_build_object('form',jsonb_build_object('t',f->>'t','b','Abrir ticket','c',case when f ? 'l' then (select jsonb_agg(jsonb_build_object('id','p'||i,'t',e) order by i) from jsonb_array_elements_text(f->'l') with ordinality z(e,i)) else jsonb_build_array(jsonb_build_object('id','p1','t',f->>'q')) end));
+    end if;
+    for k in 1..coalesce(jsonb_array_length(f->'l'),1) loop
+      if char_length(trim(coalesce(v->>('p'||k),'')))<2 then raise exception 'Contesta a todas las preguntas'; end if;
+      if char_length(v->>('p'||k))>(case when f ? 'l' then 800 else 1000 end) then raise exception 'Una respuesta es demasiado larga'; end if;
+    end loop;
+    select id into cat from public.categories where server_id=s and name='🎫 Tickets' limit 1;
+    if cat is null then insert into public.categories(server_id,name,position) values(s,'🎫 Tickets',900) returning id into cat; end if;
+    insert into public.channels(server_id,name,category_id,private,position,topic) values(s,left(b||'-'||(select username from public.profiles where id=u),30),cat,true,900,'Ticket de '||public.bot_name(u)) returning id into ch;
+    insert into public.channel_members values(ch,u);
+    insert into public.channel_roles(channel_id,role_id) select ch,id from public.roles where server_id=s and (p_admin or p_messages);
+    n := public.bot_post(ch,'**'||(f->>'t')||'**'||l||'Hola '||public.bot_at(u)||', gracias por abrir un ticket.'||l||(f->>'i')||case when f ? 'l' then '' else l||l||'**'||(f->>'q')||'**'||l||(v->>'p1') end||l||l||'🕐 Esperando a que alguien del equipo lo reclame',
+      jsonb_build_object('by',u,'cmd','ticket','buttons','[{"id":"reclamar","t":"🙋 Reclamar ticket","c":"verde"},{"id":"cerrar","t":"🔒 Cerrar ticket","c":"rojo"}]'::jsonb));
+    insert into public.bot_cards values(n,'ticket',jsonb_build_object('u',u,'k',b));
+    if f ? 'l' then for k in 1..jsonb_array_length(f->'l') loop perform public.bot_post(ch,'**'||k||'. '||(f->'l'->>(k-1))||'**'||l||(v->>('p'||k))); end loop; end if;
+    select string_agg(public.bot_at(z.i),' ') into q from (select owner i from public.servers where id=s union select mr.user_id from public.member_roles mr join public.roles o on o.id=mr.role_id where mr.server_id=s and (o.p_admin or o.p_messages) limit 8) z where z.i<>u;
+    if q is not null then perform public.bot_post(ch,'🔔 '||q); end if;
+    return jsonb_build_object('t','✅ Tu ticket está abierto.','ir',ch);
+  elsif t.kind='ticket' then
+    dentro := public.is_staff(s,u);
+    if b='reclamar' then
+      if not dentro then return '{"t":"Solo el equipo puede reclamar tickets, miarma."}'; end if;
+      if t.data ? 'r' then return null; end if;
+      update public.bot_cards set data=data||jsonb_build_object('r',u) where message_id=m;
+      update public.messages set content=replace(content,'🕐 Esperando a que alguien del equipo lo reclame','🙋 Reclamado por '||public.bot_name(u)),card=jsonb_set(card,'{buttons,0}',jsonb_build_object('id','reclamar','t','Reclamado por '||public.bot_name(u),'c','gris','off',true)) where id=m;
+      perform public.bot_post(x.channel_id,'🙋 **'||public.bot_name(u)||'** se encarga de este ticket. '||public.bot_at((t.data->>'u')::uuid)||', ahora te atiende.'); return null;
+    elsif b='cerrar' then
+      if not dentro and t.data->>'u'<>u::text then return '{"t":"Solo puede cerrarlo quien lo abrió o el equipo."}'; end if;
+      if v is null then return '{"form":{"t":"¿Cerrar el ticket?","n":"Se borrará el canal con todos sus mensajes.","b":"Cerrar ticket","c":[]}}'; end if;
+      delete from public.channels where id=x.channel_id; return '{"t":"🔒 Ticket cerrado."}';
+    end if;
+  end if;
+  return null;
+end $$;
+
+-- Cierra una encuesta, un sorteo o un trivial
+create or replace function public.bot_end(m bigint,g uuid default null) returns void language plpgsql security definer set search_path='' as $$
+declare t public.bot_cards; x public.messages; q text; sol text;
+begin
+  delete from public.bot_cards where message_id=m and kind in ('encuesta','sorteo','trivial') returning * into t; if t.message_id is null then return; end if;
+  select * into x from public.messages where id=m;
+  if t.kind='encuesta' then
+    update public.messages set content=public.bot_poll(t.data,t.ends,true),card=card-'buttons' where id=m;
+  elsif t.kind='sorteo' then
+    select string_agg(public.bot_at(e::uuid),', ') into q from (select e from jsonb_array_elements_text(t.data->'u') e join public.profiles p on p.id=e::uuid order by random() limit (t.data->>'n')::int) z;
+    update public.messages set content='🎉 **SORTEO: '||(t.data->>'premio')||'**'||chr(10)||coalesce('🏆 Ganadores: '||q||chr(10)||'👥 Participaron: '||jsonb_array_length(t.data->'u'),'Ná, no se apuntó nadie 😢'),card=card-'buttons' where id=m;
+    perform public.bot_post(x.channel_id,coalesce('🎊 ¡Enhorabuena '||q||'! Te has llevao **'||(t.data->>'premio')||'**. ¡Qué arte!','El sorteo de **'||(t.data->>'premio')||'** se ha quedao desierto, nadie se apuntó 😢'));
+  else
+    sol := chr(65+(t.data->>'bien')::int)||') '||(t.data->'o'->>(t.data->>'bien')::int);
+    update public.messages set card=jsonb_set(card,'{buttons}',(select jsonb_agg(e||jsonb_build_object('off',true,'c',case when e->>'id'=t.data->>'bien' then 'verde' else 'gris' end) order by e->>'id') from jsonb_array_elements(card->'buttons') e)) where id=m;
+    perform public.bot_post(x.channel_id,case when g is null then '⏰ ¡Se acabó el tiempo! Nadie acertó. Era **'||sol||'**.' else '🏆 ¡'||public.bot_at(g)||' lo ha clavao! La respuesta era **'||sol||'**. ¡Qué cabeza tiene!' end);
+  end if;
+end $$;
+
+-- Lo que toca hacer a su hora: cierres, recordatorios y cumpleaños
+create or replace function public.bot_tick() returns void language plpgsql security definer set search_path='' as $$
+declare r record; c uuid; hoy timestamp := now() at time zone 'Europe/Madrid';
+begin
+  for r in select message_id from public.bot_cards where ends<=now() for update skip locked loop
+    begin perform public.bot_end(r.message_id); exception when others then delete from public.bot_cards where message_id=r.message_id; end;
+  end loop;
+  for r in delete from public.reminders where at<=now() returning * loop
+    begin perform public.bot_post(r.channel_id,'⏰ '||public.bot_at(r.user_id)||', que me dijiste que te recordara: **'||r.content||'**',jsonb_build_object('by',r.user_id,'cmd','recordar'))
+      where exists(select 1 from public.channels ch join public.members me on me.server_id=ch.server_id where ch.id=r.channel_id and me.user_id=r.user_id); exception when others then null; end;
+  end loop;
+  if extract(hour from hoy)>=9 then
+    for r in update public.birthdays set done=extract(year from hoy) where done<>extract(year from hoy) and public.bot_date(extract(year from hoy)::int,month,day)=hoy::date returning * loop
+      c := coalesce(public.bot_place(r.server_id,'cumple'),(select id from public.channels where server_id=r.server_id and kind='texto' and not private and not readonly order by position limit 1));
+      if c is not null and exists(select 1 from public.members where server_id=r.server_id and user_id=r.user_id) then
+        perform public.bot_post(c,'🎂 ¡Hoy es el cumple de '||public.bot_at(r.user_id)||'! Felicidades, miarma, que cumplas muchísimos más 🎉🥳'); end if;
+    end loop;
+  end if;
+  delete from public.bot_jobs where at<now()-interval '1 day';
+end $$;
+
+-- Niveles: de 15 a 25 XP por mensaje, una vez por minuto como mucho
+create or replace function public.bot_xp() returns trigger language plpgsql security definer set search_path='' as $$
+declare s uuid; antes int; k int; r record;
+begin
+  select ch.server_id into s from public.channels ch join public.bot_settings b on b.server_id=ch.server_id and b.levels join public.members me on me.server_id=ch.server_id and me.user_id=public.bot() where ch.id=new.channel_id;
+  if s is null or (select is_bot from public.profiles where id=new.user_id) then return null; end if;
+  k := 15+floor(random()*11)::int;
+  insert into public.levels(server_id,user_id,xp) values(s,new.user_id,k) on conflict(server_id,user_id) do update set xp=public.levels.xp+k,last=now() where public.levels.last<now()-interval '1 minute' returning xp-k into antes;
+  if antes is null or (public.bot_level(antes+k)).n=(public.bot_level(antes)).n then return null; end if;
+  k := (public.bot_level(antes+k)).n;
+  for r in select role_id from public.level_roles where server_id=s and level<=k loop insert into public.member_roles(server_id,user_id,role_id) values(s,new.user_id,r.role_id) on conflict do nothing; end loop;
+  perform public.bot_post(coalesce(public.bot_place(s,'nivel|lvl|level'),new.channel_id),'🎉 ¡Olé '||public.bot_at(new.user_id)||'! Has subío a **nivel '||k||'**. ¡Qué arte tienes, miarma!');
+  return null;
+exception when others then return null;
+end $$;
+drop trigger if exists bot_xp on public.messages;
+create trigger bot_xp after insert on public.messages for each row execute function public.bot_xp();
+create or replace function public.bot_hello() returns trigger language plpgsql security definer set search_path='' as $$
+declare c uuid := public.bot_place(new.server_id,'bienvenid|welcome');
+begin
+  if c is not null and not (select is_bot from public.profiles where id=new.user_id) and (select welcome from public.bot_settings where server_id=new.server_id)
+    and exists(select 1 from public.members where server_id=new.server_id and user_id=public.bot()) then perform public.bot_welcome(new.server_id,new.user_id,c); end if;
+  return null;
+exception when others then return null;
+end $$;
+drop trigger if exists bot_hello on public.members;
+create trigger bot_hello after insert on public.members for each row execute function public.bot_hello();
+
+-- Comandos con IA: el servidor del bot pide el encargo y devuelve el resultado
+create or replace function public.bot_job(k text,j bigint) returns jsonb language plpgsql security definer set search_path='' as $$
+declare r jsonb;
+begin
+  perform public.bot_ok(k);
+  update public.bot_jobs set done=true where id=j and not done returning jsonb_build_object('tipo',kind,'datos',data) into r; return r;
+end $$;
+create or replace function public.bot_job_end(k text,j bigint,t text) returns void language plpgsql security definer set search_path='' as $$
+declare r public.bot_jobs; q jsonb;
+begin
+  perform public.bot_ok(k);
+  select * into r from public.bot_jobs where id=j and done; if not found then return; end if;
+  if r.kind='trivial' then
+    begin q := substring(t from '\{.*\}')::jsonb; exception when others then q := null; end;
+    perform public.bot_quiz(r.channel_id,r.user_id,q);
+  else
+    perform public.bot_post(r.channel_id,case when coalesce(t,'')='' then 'Ojú, illo, que estoy reventao… prueba en un ratillo 😴' when r.kind='resumen' then '📝 **Resumen de los últimos '||(r.data->>'n')||' mensajes:**'||chr(10)||t
+      else '🌍 **Traducción ('||coalesce(r.data->>'idioma','español')||'):**'||chr(10)||t end,jsonb_build_object('by',r.user_id,'cmd',r.kind));
+  end if;
+end $$;
+
+create or replace function public.on_message() returns trigger language plpgsql security definer set search_path='' as $$
+declare espera int; srv uuid;
+begin
+  if tg_op='UPDATE' then
+    if old.user_id=public.bot() then new.edited_at := old.edited_at; return new; end if;
+    new.card := null;
+    if new.content is distinct from old.content then
+      new.edited_at := case when old.content like '📞 %' and new.content like '📞 %' then old.edited_at else now() end;
+    else new.edited_at := old.edited_at; end if;
+    return new;
+  end if;
+  if new.user_id=public.bot() then return new; end if;
+  new.card := null;
+  if (select count(*) from public.messages where user_id=new.user_id and created_at>now()-interval '10 seconds')>=25 then
+    raise exception 'Vas demasiado rápido. Espera unos segundos';
+  end if;
+  select slowmode,server_id into espera,srv from public.channels where id=new.channel_id;
+  if espera>0 and not public.has_perm(srv,'messages') and exists(select 1 from public.messages
+    where user_id=new.user_id and channel_id=new.channel_id and created_at>now()-make_interval(secs=>espera)) then
+    raise exception 'Modo lento: espera % s entre mensajes',espera;
+  end if;
+  return new;
+end $$;
+
+-- También modera lo que alguien hace decir al bot con un comando
+create or replace function public.bot_context(k text,m bigint) returns jsonb language plpgsql security definer set search_path='' as $$
+declare x public.messages; ch public.channels; aj public.bot_settings; bot uuid := public.bot(); mo boolean; re boolean; suyo boolean; de uuid;
+begin
+  perform public.bot_ok(k);
+  select * into x from public.messages where id=m; if not found or x.content='' then return null; end if;
+  suyo := x.user_id=bot; de := case when suyo then (x.card->>'by')::uuid else x.user_id end; if de is null then return null; end if;
+  select * into ch from public.channels where id=x.channel_id and server_id is not null; if not found then return null; end if;
+  if not exists(select 1 from public.members where server_id=ch.server_id and user_id=bot) then return null; end if;
+  select * into aj from public.bot_settings where server_id=ch.server_id;
+  mo := aj.moderate and not public.is_staff(ch.server_id,de) and not (select is_bot from public.profiles where id=de);
+  re := not suyo and aj.answer and x.edited_at is null and x.content ~* '(^|[^a-z0-9_])@bot_respawn($|[^a-z0-9_])'
+    and (select count(*) from public.messages where user_id=bot and channel_id=ch.id and created_at>now()-interval '1 minute')<8;
+  if not mo and not re then return null; end if;
+  return jsonb_build_object('canal',ch.id,'servidor',(select name from public.servers where id=ch.server_id),
+    'autor',public.bot_name(de),'texto',x.content,'moderar',mo,'responder',re,'normas',aj.rules,
+    'recientes',case when suyo then 1 else (select count(*) from public.messages y join public.channels c on c.id=y.channel_id where c.server_id=ch.server_id and y.user_id=x.user_id and y.id<=x.id and y.created_at>x.created_at-interval '6 seconds') end,
+    'iguales',case when suyo then 1 else (select count(*) from public.messages y join public.channels c on c.id=y.channel_id where c.server_id=ch.server_id and y.user_id=x.user_id and y.id<=x.id and y.content=x.content and y.created_at>x.created_at-interval '6 seconds') end,
+    'historial',case when re then coalesce((select jsonb_agg(jsonb_build_object('bot',h.user_id=bot,'autor',h.username,'texto',left(h.content,500)) order by h.id)
+      from (select y.id,y.user_id,y.content,p.username from public.messages y join public.profiles p on p.id=y.user_id
+        where y.channel_id=ch.id and y.id<x.id and y.content<>'' order by y.id desc limit 10) h),'[]') else '[]'::jsonb end);
+end $$;
+create or replace function public.call_bot() returns trigger language plpgsql security definer set search_path='' as $$
+declare cfg public.bot_config;
+begin
+  if (select is_bot from public.profiles where id=new.user_id) and (new.user_id<>public.bot() or tg_op='UPDATE' or coalesce(new.card->>'cmd','') not in ('encuesta','8ball','sorteo','traducir','recordar','panelroles')) then return null; end if;
+  select * into cfg from public.bot_config where url is not null; if not found then return null; end if;
+  if not exists(select 1 from public.channels ch join public.members me on me.server_id=ch.server_id
+    where ch.id=new.channel_id and me.user_id=public.bot())
+    and not exists(select 1 from public.channels ch join public.bots b on b.server_id=ch.server_id where ch.id=new.channel_id and b.ai) then return null; end if;
+  perform net.http_post(url:=cfg.url,body:=jsonb_build_object('id',new.id),headers:=jsonb_build_object('Content-Type','application/json','x-bot-key',cfg.key));
+  return null;
+exception when others then return null;
+end $$;
+
+do $$ declare f record; begin
+  for f in select p.oid::regprocedure n from pg_proc p join pg_namespace s on s.oid=p.pronamespace where s.nspname='public'
+    and p.proname in ('bot_name','bot_at','bot_post','bot_place','bot_args','bot_sanction','bot_can','bot_can_role','bot_quiz','bot_welcome','bot_end','bot_tick','bot_xp','bot_hello','bot_run','bot_press','bot_menu') loop
+    execute format('revoke execute on function %s from public, anon, authenticated',f.n);
+  end loop;
+end $$;
+grant execute on function public.bot_run(uuid,text), public.bot_press(bigint,text,jsonb), public.bot_menu(uuid) to authenticated;
+
+commit;
 do $$ begin create extension if not exists pg_net; exception when others then raise notice 'Activa pg_net en Database > Extensions'; end $$;
+do $$ begin create extension if not exists pg_cron; exception when others then raise notice 'Activa pg_cron en Database > Extensions'; end $$;
+do $$ begin
+  perform cron.schedule('respawn','15 seconds','select public.bot_tick()');
+  perform cron.schedule('respawn-limpieza','0 4 * * *','delete from cron.job_run_details where start_time<now()-interval ''1 day''');
+exception when others then raise notice 'Sin pg_cron no hay recordatorios, sorteos ni cumpleaños'; end $$;
 select 'Respawn está al día' as resultado;

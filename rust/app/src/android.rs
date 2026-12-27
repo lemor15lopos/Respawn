@@ -151,7 +151,6 @@ pub fn principal(app: slint::android::AndroidApp) {
     let Ok(v) = Ventana::new() else { return };
     let t = v.global::<T>();
     t.set_movil(true);
-    t.set_letra("Roboto".into());
     *VENTANA.lock().unwrap() = Some(v.as_weak());
     let bus = arrancar(v.as_weak());
     conectar(&v, &bus);

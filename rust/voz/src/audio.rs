@@ -217,15 +217,49 @@ impl Codificador {
     }
 }
 
+static ELEGIDOS: Mutex<(String, String)> = Mutex::new((String::new(), String::new()));
+static CAMBIOS: AtomicU32 = AtomicU32::new(0);
+
+/// Micrófono y altavoz que se usan desde ahora (vacío: el del sistema).
+pub fn elegir(micro: &str, altavoz: &str) {
+    let mut e = ELEGIDOS.lock().unwrap();
+    if (e.0.as_str(), e.1.as_str()) != (micro, altavoz) {
+        *e = (micro.into(), altavoz.into());
+        CAMBIOS.fetch_add(1, Relaxed);
+    }
+}
+type Aparatos = Vec<(String, String)>;
+/// Identificador y nombre de los micrófonos y de los altavoces conectados.
+pub fn aparatos() -> (Aparatos, Aparatos) {
+    if cfg!(feature = "prueba") {
+        let l = |t: &str| (1..=2).map(|i| (format!("{t}{i}"), format!("{t} {i}"))).collect();
+        return (l("Micro"), l("Cascos"));
+    }
+    let h = cpal::default_host();
+    let ver = |d: cpal::Device| Some((d.id().ok()?.to_string(), d.description().ok()?.name().to_string()));
+    (h.input_devices().map_or(vec![], |l| l.filter_map(ver).collect()), h.output_devices().map_or(vec![], |l| l.filter_map(ver).collect()))
+}
+fn aparato(id: &str) -> Option<cpal::Device> {
+    if id.is_empty() { None } else { cpal::default_host().device_by_id(&id.parse().ok()?) }
+}
+pub(crate) fn altavoz() -> Option<cpal::Device> {
+    let id = ELEGIDOS.lock().unwrap().1.clone();
+    aparato(&id).or_else(|| cpal::default_host().default_output_device())
+}
+fn micro() -> Option<cpal::Device> {
+    let id = ELEGIDOS.lock().unwrap().0.clone();
+    aparato(&id).or_else(|| cpal::default_host().default_input_device())
+}
+
 fn abrir_salida(mesa: &Arc<Mesa>) -> Option<Stream> {
-    let d = cpal::default_host().default_output_device()?;
+    let d = altavoz()?;
     let c = d.default_output_config().ok()?;
     let s = segun!(c.sample_format(), salida, &d, c.config(), mesa.clone()).ok()?;
     s.play().ok()?;
     Some(s)
 }
 fn abrir_entrada(tx: mpsc::Sender<Vec<f32>>) -> Option<Stream> {
-    let d = cpal::default_host().default_input_device()?;
+    let d = micro()?;
     let c = d.default_input_config().ok()?;
     let s = segun!(c.sample_format(), entrada, &d, c.config(), tx).ok()?;
     s.play().ok()?;
@@ -248,13 +282,23 @@ pub fn escuchar(tx: mpsc::Sender<Vec<f32>>) -> Option<Option<Stream>> {
 }
 
 fn real(mesa: Arc<Mesa>, mut cod: Codificador) {
-    let (tx, rx) = mpsc::channel();
-    let _s = abrir_salida(&mesa);
-    let e = abrir_entrada(tx);
+    let (mut tx, mut rx) = mpsc::channel();
+    let mut cambios = CAMBIOS.load(Relaxed);
+    let mut _s = abrir_salida(&mesa);
+    let mut e = abrir_entrada(tx);
     mesa.sin_micro.store(e.is_none(), Relaxed);
     let mut limpia = Limpieza::default();
     let mut junta: Vec<f32> = vec![];
     while !mesa.fin.load(Relaxed) {
+        let n = CAMBIOS.load(Relaxed);
+        if n != cambios {
+            cambios = n;
+            drop((_s.take(), e.take()));
+            (tx, rx) = mpsc::channel();
+            _s = abrir_salida(&mesa);
+            e = abrir_entrada(tx);
+            mesa.sin_micro.store(e.is_none(), Relaxed);
+        }
         match rx.recv_timeout(Duration::from_millis(100)) {
             Ok(x) => junta.extend(x),
             Err(mpsc::RecvTimeoutError::Timeout) => continue,

@@ -40,7 +40,8 @@ const almacen = new Map(), usuarios = new Map(), sockets = new Set(), presentes 
     if (ruta.startsWith("rpc/")) {
       const f = col(ruta.slice(4)), k = Object.keys(b || {});
       const r = await como(uid, `select to_jsonb(public.${f}(${k.map((x, i) => `${col(x)}=>$${i + 1}`).join(",")})) r`, k.map(x => b[x]));
-      return r[0]?.r ?? null;
+      const [{ s }] = (await d.query("select proretset s from pg_proc where proname=$1 and pronamespace='public'::regnamespace limit 1", [ruta.slice(4)])).rows;
+      return s ? r.map(x => x.r) : r[0]?.r ?? null;
     }
     const p = [], donde = [], t = "public." + col(ruta);
     const v = x => { p.push(x); return "$" + p.length; };

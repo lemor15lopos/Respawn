@@ -1,5 +1,5 @@
 //! Sonidos suaves creados al momento, los mismos que en la web.
-use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use cpal::traits::{DeviceTrait, StreamTrait};
 use std::{
     f32::consts::TAU,
     sync::mpsc::{channel, RecvTimeoutError, Sender},
@@ -104,8 +104,8 @@ impl Default for Sonidos {
         Self(tx)
     }
 }
-fn sonar(x: Vec<f32>, bucle: bool) -> Option<(cpal::Stream, Instant, bool)> {
-    let d = cpal::default_host().default_output_device()?;
+pub(crate) fn sonar(x: Vec<f32>, bucle: bool) -> Option<(cpal::Stream, Instant, bool)> {
+    let d = crate::audio::altavoz()?;
     let c = d.default_output_config().ok()?;
     if c.sample_format() != cpal::SampleFormat::F32 {
         return None;

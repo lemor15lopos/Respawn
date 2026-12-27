@@ -1,4 +1,5 @@
 pub mod api;
+pub mod version;
 pub mod vivo;
 
 const REAL: &str = "https://tzvqmxccesebwvxcjvbd.supabase.co";

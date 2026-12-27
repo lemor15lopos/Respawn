@@ -1,5 +1,6 @@
 ﻿Unicode true
 !include MUI2.nsh
+!include FileFunc.nsh
 Name "Respawn"
 OutFile "..\..\programa\Respawn-Instalar.exe"
 InstallDir "$LOCALAPPDATA\Programs\Respawn 4"
@@ -18,22 +19,37 @@ ManifestDPIAware true
 
 Section
   SetOutPath "$INSTDIR"
+  File "/oname=Respawn.nuevo.exe" "..\..\programa\Respawn.exe"
+  IfErrors 0 +2
+    Abort
+  StrCpy $1 0
   otra:
   ClearErrors
   Delete "$INSTDIR\Respawn.exe"
-  IfErrors 0 +3
+  IfErrors 0 listo
+    IntOp $1 $1 + 1
+    Sleep 500
+    IfSilent 0 +2
+    IntCmp $1 60 0 otra 0
     MessageBox MB_RETRYCANCEL "Respawn está abierto. Ciérralo desde su icono junto al reloj > Salir y pulsa Reintentar." /SD IDCANCEL IDRETRY otra
+    Delete "$INSTDIR\Respawn.nuevo.exe"
     Abort
-  File "..\..\programa\Respawn.exe"
+  listo:
+  Rename "$INSTDIR\Respawn.nuevo.exe" "$INSTDIR\Respawn.exe"
   WriteUninstaller "$INSTDIR\Desinstalar.exe"
   CreateShortcut "$SMPROGRAMS\Respawn.lnk" "$INSTDIR\Respawn.exe"
   CreateShortcut "$DESKTOP\Respawn.lnk" "$INSTDIR\Respawn.exe"
   WriteRegStr HKCU "${CLAVE}" "DisplayName" "Respawn"
-  WriteRegStr HKCU "${CLAVE}" "DisplayVersion" "4.1.0"
+  WriteRegStr HKCU "${CLAVE}" "DisplayVersion" "4.2.0"
   WriteRegStr HKCU "${CLAVE}" "DisplayIcon" "$INSTDIR\Respawn.exe"
   WriteRegStr HKCU "${CLAVE}" "UninstallString" '"$INSTDIR\Desinstalar.exe"'
   WriteRegDWORD HKCU "${CLAVE}" "NoModify" 1
   WriteRegDWORD HKCU "${CLAVE}" "NoRepair" 1
+  ${GetParameters} $0
+  ClearErrors
+  ${GetOptions} $0 "/ABRIR" $2
+  IfErrors +2
+    Exec '"$INSTDIR\Respawn.exe"'
 SectionEnd
 
 Section Uninstall

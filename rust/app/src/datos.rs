@@ -65,6 +65,7 @@ pub struct Canal {
     pub readonly: bool,
     pub kind: String,
     pub slowmode: i64,
+    pub tts: bool,
 }
 pub const VOZ: &str = "🔊";
 impl Canal {
@@ -154,7 +155,26 @@ pub struct Mensaje {
     pub file_size: Option<i64>,
     #[serde(default)]
     pub pinned: bool,
+    #[serde(default)]
+    pub card: Option<Tarjeta>,
 }
+/// Lo que acompaña a los mensajes del bot: quién usó qué comando y sus botones.
+#[derive(Clone, Deserialize, Default)]
+#[serde(default)]
+pub struct Tarjeta {
+    pub by: String,
+    pub cmd: String,
+    pub buttons: Vec<Boton>,
+}
+#[derive(Clone, Deserialize, Default)]
+#[serde(default)]
+pub struct Boton {
+    pub id: String,
+    pub t: String,
+    pub c: String,
+    pub off: bool,
+}
+pub const BOT: &str = "b0700000-0000-4000-8000-000000000000";
 impl Mensaje {
     pub fn es_nota(&self) -> bool {
         self.file_type.as_deref().is_some_and(|t| t.starts_with("audio/ogg") || t.starts_with("audio/webm"))
@@ -180,6 +200,11 @@ pub struct Guardado {
     pub silenciados: std::collections::HashSet<String>,
     pub volumenes: std::collections::HashMap<String, u32>,
     pub sonido: Sonido,
+    pub micro: String,
+    pub altavoz: String,
+    pub plegadas: std::collections::HashSet<String>,
+    pub calidad: String,
+    pub nitidez: bool,
 }
 #[derive(Serialize, Deserialize)]
 pub struct Sonido {

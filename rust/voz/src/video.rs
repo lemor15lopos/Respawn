@@ -1,5 +1,5 @@
 use openh264::{
-    encoder::{BitRate, Encoder, EncoderConfig, FrameRate, Profile, SpsPpsStrategy, UsageType},
+    encoder::{BitRate, Complexity, Encoder, EncoderConfig, FrameRate, Profile, SpsPpsStrategy, UsageType},
     formats::{BgraSliceU8, YUVBuffer, YUVSource},
     OpenH264API,
 };
@@ -7,7 +7,7 @@ use std::{
     sync::{
         atomic::{AtomicBool, AtomicU32, Ordering::Relaxed},
         mpsc::{sync_channel, SyncSender, TrySendError},
-        Arc,
+        Arc, Mutex,
     },
     time::{Duration, Instant},
 };
@@ -17,6 +17,15 @@ use tokio::sync::{broadcast, watch};
 pub enum Que {
     Cam,
     Pan,
+}
+#[derive(Clone, Copy)]
+pub struct Calidad {
+    pub ancho: u32,
+    pub alto: u32,
+    pub fps: u32,
+    pub bits: u32,
+    /// Prioridad a la fluidez; si no, a la nitidez.
+    pub fluida: bool,
 }
 pub struct Cuadro {
     pub ancho: u32,
@@ -35,10 +44,11 @@ pub struct Emisor {
     /// Anchura a la que se ven las imágenes, para no preparar más píxeles de los necesarios.
     pub anchura: AtomicU32,
     pub pintor: Pintor,
+    pub calidad: Mutex<Calidad>,
 }
 impl Emisor {
     pub fn new(pintor: Pintor) -> Arc<Self> {
-        Arc::new(Self { tramas: broadcast::channel(64).0, quiere: watch::channel([false; 2]).0, clave: Default::default(), anchura: AtomicU32::new(960), pintor })
+        Arc::new(Self { tramas: broadcast::channel(64).0, quiere: watch::channel([false; 2]).0, clave: Default::default(), anchura: AtomicU32::new(960), pintor, calidad: Mutex::new(Calidad { ancho: 1920, alto: 1080, fps: 30, bits: 5_000_000, fluida: true }) })
     }
     pub fn activo(&self, q: Que) -> bool {
         self.quiere.borrow()[q as usize]
@@ -55,28 +65,29 @@ impl Emisor {
         let e = self.clone();
         std::thread::spawn(move || {
             let mut b = vec![];
-            let listo = abrir(q).and_then(|mut f| (0..50).find_map(|_| f(&mut b)).map(|t| (f, t)));
+            let c = *e.calidad.lock().unwrap();
+            let listo = abrir(q, c).and_then(|mut f| (0..50).find_map(|_| f(&mut b)).map(|t| (f, t)));
             let Some((fuente, tam)) = listo else { return tx.send(false).unwrap_or(()) };
             e.quiere.send_modify(|v| v[q as usize] = true);
             let _ = tx.send(true);
-            emitir(&e, q, &flujo, fuente, b, tam);
+            emitir(&e, q, c, &flujo, fuente, b, tam);
             e.apagar(q);
         });
         rx.recv_timeout(Duration::from_secs(8)).unwrap_or(false)
     }
 }
 
-fn emitir(e: &Emisor, q: Que, flujo: &str, mut fuente: Fuente, mut b: Vec<u8>, mut tam: (usize, usize)) -> Option<()> {
+fn emitir(e: &Emisor, q: Que, cal: Calidad, flujo: &str, mut fuente: Fuente, mut b: Vec<u8>, mut tam: (usize, usize)) -> Option<()> {
     let (fps, bits, uso) = match q {
         Que::Cam => (24, 900_000, UsageType::CameraVideoRealTime),
-        Que::Pan => (20, 3_500_000, UsageType::ScreenContentRealTime),
+        Que::Pan => (cal.fps.clamp(5, 60), cal.bits, if cal.fluida { UsageType::CameraVideoRealTime } else { UsageType::ScreenContentRealTime }),
     };
-    let c = EncoderConfig::new().bitrate(BitRate::from_bps(bits)).max_frame_rate(FrameRate::from_hz(fps as f32)).usage_type(uso).profile(Profile::Baseline).sps_pps_strategy(SpsPpsStrategy::ConstantId);
+    let c = EncoderConfig::new().bitrate(BitRate::from_bps(bits)).max_frame_rate(FrameRate::from_hz(fps as f32)).usage_type(uso).profile(Profile::Baseline).sps_pps_strategy(SpsPpsStrategy::ConstantId).num_threads(if q == Que::Pan { 4 } else { 1 }).complexity(Complexity::Low);
     let mut cod = Encoder::with_api_config(OpenH264API::from_source(), c).ok()?;
     let mut yuv = YUVBuffer::new(tam.0, tam.1);
-    let (inicio, paso) = (Instant::now(), Duration::from_micros(1_000_000 / fps));
+    let (inicio, paso) = (Instant::now(), Duration::from_micros(1_000_000 / fps as u64));
     let mut toca = inicio;
-    let mut n = 0u32;
+    let mut vista = inicio - Duration::from_secs(1);
     while e.activo(q) {
         if yuv.dimensions() != tam {
             yuv = YUVBuffer::new(tam.0, tam.1);
@@ -91,10 +102,10 @@ fn emitir(e: &Emisor, q: Que, flujo: &str, mut fuente: Fuente, mut b: Vec<u8>, m
                 let _ = e.tramas.send((q, v.into(), inicio.elapsed().as_micros() as u64 * 9 / 100));
             }
         }
-        if q == Que::Cam || n % 4 == 0 {
+        if q == Que::Cam || vista.elapsed() > Duration::from_millis(200) {
+            vista = Instant::now();
             (e.pintor)("", flujo, reducir(&yuv, if q == Que::Cam { 480 } else { 960 }));
         }
-        n = n.wrapping_add(1);
         toca = (toca + paso).max(Instant::now());
         std::thread::sleep(toca.saturating_duration_since(Instant::now()));
         let mut fallos = 0;
@@ -161,7 +172,7 @@ impl Receptor {
             while let Some(b) = primero.take() {
                 let sigue = rx.try_recv().ok();
                 match d.decode(&b) {
-                    Ok(Some(y)) if sigue.is_none() && ultimo.elapsed() > Duration::from_millis(28) => {
+                    Ok(Some(y)) if sigue.is_none() && ultimo.elapsed() > Duration::from_millis(15) => {
                         ultimo = Instant::now();
                         (e.pintor)(&ses, &flujo, reducir(&y, e.anchura.load(Relaxed)));
                     }
@@ -179,7 +190,17 @@ impl Receptor {
     }
 }
 
-fn abrir(q: Que) -> Option<Fuente> {
+/// Una foto de la pantalla: ancho, alto y RGBA.
+pub fn captura() -> Option<(u32, u32, Vec<u8>)> {
+    let mut b = vec![];
+    let (w, h) = abrir(Que::Pan, Calidad { ancho: 3840, alto: 2160, fps: 1, bits: 0, fluida: false })?(&mut b)?;
+    b.chunks_exact_mut(4).for_each(|p| {
+        p.swap(0, 2);
+        p[3] = 255;
+    });
+    Some((w as u32, h as u32, b))
+}
+fn abrir(q: Que, c: Calidad) -> Option<Fuente> {
     if cfg!(feature = "prueba") {
         let mut n = 0usize;
         if q == Que::Pan && std::env::var_os("PANTALLA_GRANDE").is_some() {
@@ -203,25 +224,25 @@ fn abrir(q: Que) -> Option<Fuente> {
             Some((640, 360))
         }));
     }
-    captura::abrir(q)
+    captura::abrir(q, c)
 }
 
 #[cfg(not(windows))]
 mod captura {
-    pub fn abrir(_: super::Que) -> Option<super::Fuente> {
+    pub fn abrir(_: super::Que, _: super::Calidad) -> Option<super::Fuente> {
         None
     }
 }
 #[cfg(windows)]
 mod captura {
-    use super::{Fuente, Que};
+    use super::{Calidad, Fuente, Que};
     use windows::{
         core::Interface,
         Win32::{Graphics::Gdi::*, Media::MediaFoundation::*, System::Com::*, UI::WindowsAndMessaging::*},
     };
 
-    pub fn abrir(q: Que) -> Option<Fuente> {
-        if q == Que::Pan { Pantalla::abrir().map(|mut p| Box::new(move |b: &mut Vec<u8>| p.foto(b)) as Fuente) } else { Camara::abrir().ok().map(|mut c| Box::new(move |b: &mut Vec<u8>| c.foto(b)) as Fuente) }
+    pub fn abrir(q: Que, c: Calidad) -> Option<Fuente> {
+        if q == Que::Pan { Pantalla::abrir(c.ancho, c.alto).map(|mut p| Box::new(move |b: &mut Vec<u8>| p.foto(b)) as Fuente) } else { Camara::abrir().ok().map(|mut c| Box::new(move |b: &mut Vec<u8>| c.foto(b)) as Fuente) }
     }
 
     pub struct Pantalla {
@@ -234,14 +255,14 @@ mod captura {
         tam: (i32, i32),
     }
     impl Pantalla {
-        pub fn abrir() -> Option<Self> {
+        pub fn abrir(ancho: u32, alto: u32) -> Option<Self> {
             // SAFETY: todos los objetos GDI se crean aquí, se comprueban y se liberan en Drop.
             unsafe {
                 let real = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
                 if real.0 < 2 || real.1 < 2 {
                     return None;
                 }
-                let f = (1920.0 / real.0 as f32).min(1080.0 / real.1 as f32).min(1.0);
+                let f = (ancho as f32 / real.0 as f32).min(alto as f32 / real.1 as f32).min(1.0);
                 let tam = ((real.0 as f32 * f) as i32 & !1, (real.1 as f32 * f) as i32 & !1);
                 let pantalla = GetDC(None);
                 let memoria = CreateCompatibleDC(Some(pantalla));
@@ -376,7 +397,7 @@ mod captura {
     mod pruebas {
         #[test]
         fn pantalla() {
-            let mut p = super::Pantalla::abrir().unwrap();
+            let mut p = super::Pantalla::abrir(1920, 1080).unwrap();
             let mut b = vec![];
             let t = std::time::Instant::now();
             let (w, h) = p.foto(&mut b).unwrap();

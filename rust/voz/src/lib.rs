@@ -1,11 +1,13 @@
 //! Llamadas de voz directas entre participantes, compatibles con las de la web.
 mod audio;
+pub mod lectura;
 pub mod notas;
 pub mod sonidos;
 mod video;
 
 use audio::{Audio, Mesa, Trama};
-pub use video::{Cuadro, Pintor, Que};
+pub use audio::{aparatos, elegir};
+pub use video::{captura, Calidad, Cuadro, Pintor, Que};
 use video::{Emisor, Receptor, TramaV};
 use opus_pure::{OpusDecoder, MAX_PACKET_SAMPLES};
 use serde_json::{json, Value};
@@ -56,6 +58,10 @@ impl Llamada {
     }
     pub fn flujo(&self, q: Que) -> String {
         format!("{}-{}", if q == Que::Cam { "cam" } else { "pan" }, self.ses)
+    }
+    /// Vale para la próxima vez que se comparta la pantalla.
+    pub fn calidad(&self, c: Calidad) {
+        *self.video.calidad.lock().unwrap() = c;
     }
     /// Lo que hay que llamar (en un hilo aparte, porque puede tardar) para encender la cámara o la pantalla.
     pub fn encender(&self, q: Que) -> impl FnOnce() -> bool + Send + 'static {

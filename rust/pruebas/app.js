@@ -1,48 +1,6 @@
-const { spawn } = require("child_process"), fs = require("fs"), path = require("path"), http = require("http");
-const [, , EXE, SALIDA] = process.argv, PUERTO = 54999;
-const espera = ms => new Promise(r => setTimeout(r, ms));
-const hijos = [];
-let bien = 0, mal = 0;
-const ver = (t, v, x) => { v ? bien++ : mal++; console.log((v ? "  ok   " : "  MAL  ") + t + (v || x === undefined ? "" : "  " + JSON.stringify(x))); };
-const sql = (q, p = []) => new Promise((res, rej) => {
-  const r = http.request({ port: PUERTO, host: "127.0.0.1", path: "/prueba/sql", method: "POST" }, x => { let t = ""; x.on("data", c => t += c).on("end", () => { const o = JSON.parse(t); x.statusCode === 200 ? res(o) : rej(new Error(o.message)); }); });
-  r.on("error", rej); r.end(JSON.stringify({ q, p }));
-});
+const { App, ver, sql, espera, probar, SALIDA, fs, path } = require("./comun");
 
-class App {
-  constructor(n, i) {
-    this.n = n; this.cola = []; this.datos = path.join(SALIDA, n);
-    this.p = spawn(EXE, [], { env: { ...process.env, RESPAWN_URL: "http://127.0.0.1:" + PUERTO, RESPAWN_DATOS: this.datos, RESPAWN_PUERTO: String(47660 + i), SLINT_BACKEND: "winit-software" } });
-    hijos.push(this.p);
-    let b = "";
-    this.p.stdout.on("data", c => { b += c; let k; while ((k = b.indexOf("\n")) >= 0) { this.cola.shift()?.(b.slice(0, k).trim()); b = b.slice(k + 1); } });
-    this.p.stderr.on("data", c => console.log(`[${n}] ${String(c).trim()}`));
-    this.p.on("exit", c => { this.fin = c; this.cola.splice(0).forEach(f => f("cerrado " + c)); });
-  }
-  di(l) { return new Promise((res, rej) => { if (this.fin !== undefined) return rej(new Error(this.n + " cerrado " + this.fin)); this.cola.push(r => /^(mal|cerrado)/.test(r) ? rej(new Error(`${this.n}: ${r}`)) : res(r)); this.p.stdin.write(l + "\n"); }); }
-  async ver() { return JSON.parse(await this.di("ver")); }
-  async hasta(t, f, ms = 5000) {
-    const fin = Date.now() + ms; let v;
-    do { v = await this.ver(); if (f(v)) { ver(t, true); return v; } await espera(80); } while (Date.now() < fin);
-    ver(t, false, { aviso: v.aviso, error: v.error, pantalla: v.pantalla, lista: v.lista, mensajes: v.mensajes.slice(-4), dialogo: v.dialogo && v.dialogoTitulo, pista: v.pista });
-    return v;
-  }
-  foto(n) { return this.di("foto " + path.join(SALIDA, n + ".png")); }
-  async formulario(abrir, campos, boton) {
-    await this.di("cerrar"); await this.di("pulsar " + abrir);
-    const primero = Object.keys(campos)[0];
-    for (let i = 0; i < 60 && !(v => v.dialogo && v.campos.some(c => c.split("|")[1] === (primero || boton)))(await this.ver()); i++) await espera(50);
-    for (const [k, v] of Object.entries(campos)) await this.di(`campo ${k}=${v}`);
-    await this.di("pulsar " + boton);
-  }
-}
-
-(async () => {
-  fs.rmSync(SALIDA, { recursive: true, force: true }); fs.mkdirSync(SALIDA, { recursive: true });
-  const s = spawn(process.execPath, [path.join(__dirname, "servidor.js")], { env: { ...process.env, PUERTO } }); hijos.push(s);
-  s.stderr.on("data", c => console.log("[servidor] " + c));
-  await new Promise(r => s.stdout.on("data", c => String(c).includes("listo") ? r() : console.log("[servidor] " + c)));
-
+probar(async s => {
   const ana = new App("ana", 0), bru = new App("bru", 1);
   await ana.hasta("pantalla de entrada", v => v.pantalla === "entrada", 8000);
   await ana.foto("1-entrada");
@@ -57,7 +15,7 @@ class App {
   await ana.hasta("amigos y en línea", v => v.lista.includes("bru*"));
   await ana.di("fila bru"); await ana.hasta("abre el privado", v => v.titulo === "bru");
   await ana.di("talla 1180 760");
-  await ana.di("clic 700 712"); await ana.di("texto ¡Hola, ñandú!"); await ana.di("intro");
+  await ana.di("clic 700 698"); await ana.di("texto ¡Hola, ñandú!"); await ana.di("intro");
   await ana.hasta("escribe con el teclado y envía", v => v.mensajes.join() === "ana: ¡Hola, ñandú!" && v.borrador === "");
   await bru.hasta("bru lo recibe sin leer", v => v.lista.some(x => x === "ana*(1)"));
   await espera(300); ver("aviso con la ventana en segundo plano", fs.existsSync(path.join(bru.datos, "aviso.txt")) && fs.readFileSync(path.join(bru.datos, "aviso.txt"), "utf8") === "ana\n¡Hola, ñandú!");
@@ -81,7 +39,7 @@ class App {
   await ana.hasta("ana ve al nuevo", v => v.miembros.includes("bru*"));
   await ana.formulario("abrir:canal", { nombre: "avisos", tipo: "2" }, "canal-crear"); await ana.formulario("abrir:canal", { nombre: "sala", tipo: "1" }, "canal-crear");
   await ana.formulario("abrir:categoria", { nombre: "Zona" }, "categoria-crear");
-  await bru.hasta("canales nuevos al momento", v => ["avisos", "sala", "ZONA"].every(x => v.lista.includes(x)));
+  await bru.hasta("canales nuevos al momento", v => ["avisos", "sala", "Zona"].every(x => v.lista.includes(x)));
   await ana.di("fila sala"); await bru.hasta("se ve quién está en el canal de voz", v => v.lista.includes("ana* — Hablando")); await bru.di("fila sala");
   await ana.hasta("voz en el servidor", v => v.hablantes.includes("bru+!"), 12000); await bru.di("llamada colgar"); await ana.hasta("ana sigue sola", v => v.llamada && v.hablantes.length === 1); await ana.di("llamada colgar");
   await bru.hasta("ya nadie habla", v => !v.lista.some(x => x.includes("Hablando")));
@@ -148,4 +106,4 @@ class App {
   await ana.di("salir"); await espera(700); const a2 = new App("ana", 0); await a2.hasta("recuerda la sesión", v => v.pantalla === "app", 8000);
   ver("sesión cifrada en el disco", !fs.readFileSync(path.join(a2.datos, "sesion")).includes("access_token"));
   s.kill(); await a2.hasta("avisa sin conexión", v => v.sinConexion, 5000);
-})().catch(e => { mal++; console.log("FALLO " + e.message); }).finally(() => { hijos.forEach(h => h.kill()); console.log(`TOTAL ${bien} ok, ${mal} mal`); process.exit(mal ? 1 : 0); });
+});

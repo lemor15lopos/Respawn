@@ -1,6 +1,6 @@
 use crate::{sistema, 
     datos::*,
-    estado::{color, letra, App, Valores},
+    estado::{color, letra, App},
     Bus, Datos, Hablante, Video,
 };
 use nucleo::{vivo::Orden, Fallo, Res};
@@ -16,6 +16,27 @@ use std::{
 
 static ANCHURA: AtomicU32 = AtomicU32::new(960);
 thread_local!(static FOTOS: RefCell<HashMap<String, Image>> = RefCell::default());
+
+pub const CALIDADES: [(&str, &str); 4] = [("2k60", "2K · 60 fps"), ("1080p60", "1080p · 60 fps"), ("1080p30", "1080p · 30 fps"), ("720p30", "720p · 30 fps (poca conexión)")];
+fn calidad(n: &str, nitida: bool, gente: usize) -> voz::Calidad {
+    let (ancho, alto, fps, bits) = match n {
+        "2k60" => (2560, 1440, 60, 18_000_000),
+        "1080p60" => (1920, 1080, 60, 10_000_000),
+        "720p30" => (1280, 720, 30, 2_500_000),
+        _ => (1920, 1080, 30, 5_000_000),
+    };
+    // Con mucha gente se reparte la subida: cada persona recibe su propia copia.
+    voz::Calidad { ancho, alto, fps, bits: bits * 3 / gente.max(3) as u32, fluida: !nitida }
+}
+/// Cambia las filas sin rehacerlas, para no soltar la barra que se esté moviendo.
+fn poner_hablantes(d: &Datos, l: Vec<Hablante>) {
+    let m = d.get_hablantes();
+    if m.row_count() == l.len() && m.iter().zip(&l).all(|(a, b)| a.id == b.id) {
+        l.into_iter().enumerate().for_each(|(i, h)| m.set_row_data(i, h));
+    } else {
+        d.set_hablantes(ModelRc::new(VecModel::from(l)));
+    }
+}
 
 const LLAMANDO: &str = "📞 Llamando…";
 const EN_CURSO: &str = "📞 Llamada en curso";
@@ -49,6 +70,8 @@ pub struct EnLlamada {
     contestando: bool,
     sin_micro: bool,
     emite: [bool; 2],
+    desde: Option<Instant>,
+    segundos: u64,
 }
 pub struct Entrante {
     pub id: i64,
@@ -104,6 +127,9 @@ impl App {
             self.sonidos.repetir(n, &a.estilo, a.volumen as f32 / 100.0);
         }
     }
+    pub fn en_llamada_de(&self, canal: &str) -> bool {
+        self.llamada.as_ref().is_some_and(|l| l.canal == canal)
+    }
     async fn miembros_de(&self, c: &Canal) -> Res<HashSet<String>> {
         let Some(s) = &c.server_id else { return Ok(c.dm_a.iter().chain(&c.dm_b).cloned().collect()) };
         let m: Vec<Value> = self.api.leer("members", &[("server_id", &format!("eq.{s}")), ("select", "user_id")]).await?;
@@ -127,9 +153,13 @@ impl App {
         let permitidos = self.miembros_de(&c).await?;
         self.traer_perfiles(permitidos.iter().cloned()).await?;
         let v = voz::Llamada::new(uuid::Uuid::new_v4().to_string(), self.voz.clone(), pintor(&self.bus));
+        self.ui(|d| {
+            d.set_llamada_tiempo("".into());
+            d.set_teatro(false);
+        });
         self.llamada = Some(EnLlamada {
             canal: canal.into(), sala: String::new(), v, gente: HashMap::new(), unidos: HashSet::new(), ausentes: HashMap::new(), permitidos, hablan: HashSet::new(), mudo: false, sordo: false, dentro: false,
-            mensaje: None, inicio: None, llamar: None, limite: Some(Instant::now() + Duration::from_secs(20)), contestando, sin_micro: false, emite: [false; 2],
+            mensaje: None, inicio: None, llamar: None, limite: Some(Instant::now() + Duration::from_secs(20)), contestando, sin_micro: false, emite: [false; 2], desde: None, segundos: u64::MAX,
         });
         sistema::en_llamada(true);
         self.unir_sala(format!("llamada:{canal}"));
@@ -344,12 +374,18 @@ impl App {
                     l.v.apagar(q);
                     return Ok(());
                 }
+                l.v.calidad(calidad(&self.guardado.calidad, self.guardado.nitidez, l.gente.len()));
                 let (f, bus) = (l.v.encender(q), self.bus.clone());
                 std::thread::spawn(move || {
                     if !f() {
                         bus.enviar(crate::estado::Accion::Aviso(if q == voz::Que::Cam { "No se pudo usar la cámara. Mira que esté conectada y que no la use otro programa" } else { "No se pudo compartir la pantalla" }.into()));
                     }
                 });
+            }
+            _ if a.starts_with("volumen:") => {
+                if let Some((u, n)) = a[8..].split_once(':') {
+                    self.poner_volumen(u, n.parse().unwrap_or(100));
+                }
             }
             "mudo" | "sordo" => {
                 let Some(l) = &mut self.llamada else { return Ok(()) };
@@ -371,8 +407,8 @@ impl App {
         }
         Ok(())
     }
-    pub fn poner_volumen(&mut self, uid: &str, v: &Valores) {
-        let n = v.get("volumen").and_then(|x| x.parse::<u32>().ok()).unwrap_or(4) * 25;
+    pub fn poner_volumen(&mut self, uid: &str, n: u32) {
+        let n = n.min(200);
         self.guardado.volumenes.insert(uid.into(), n);
         if let Some(l) = &self.llamada {
             for (s, _) in l.gente.iter().filter(|(_, p)| p.uid == uid) {
@@ -406,6 +442,14 @@ impl App {
         let idos: Vec<String> = l.ausentes.iter().filter(|(_, t)| **t < ahora).map(|(s, _)| s.clone()).collect();
         let vencida = l.limite.is_some_and(|t| t < ahora);
         let (dentro, canal) = (l.dentro, l.canal.clone());
+        if l.inicio.is_some() || !l.gente.is_empty() {
+            let s = l.desde.get_or_insert(ahora).elapsed().as_secs();
+            if s != l.segundos {
+                l.segundos = s;
+                let t = if s < 3600 { format!("{}:{:02}", s / 60, s % 60) } else { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) };
+                let _ = self.bus.ventana.upgrade_in_event_loop(move |v| v.global::<Datos>().set_llamada_tiempo(t.into()));
+            }
+        }
         let niveles = l.v.niveles();
         let hablan: HashSet<String> = niveles.into_iter().filter(|(_, n)| *n > 0.03).map(|(s, _)| s).collect();
         let sin_micro = l.v.sin_micro();
@@ -460,6 +504,8 @@ impl App {
         let Some(l) = &self.llamada else {
             return self.ui(|d| {
                 d.set_en_llamada(false);
+                d.set_teatro(false);
+                d.set_llamada_canal("".into());
                 d.set_grande("".into());
                 d.set_videos(ModelRc::default());
                 FOTOS.with_borrow_mut(|m| m.clear());
@@ -467,7 +513,7 @@ impl App {
         };
         let uno = |ses: &str, uid: &str, mudo: bool, sordo: bool, unido: bool| {
             let p = self.perfiles.get(uid).cloned().unwrap_or_default();
-            Hablante { id: uid.into(), nombre: p.nombre().into(), letra: letra(p.nombre()).into(), color: color(&p.color), cara: p.cara().into(), marco: p.frame.as_str().into(), mudo, sordo, habla: !mudo && l.hablan.contains(ses), unido }
+            Hablante { id: uid.into(), nombre: p.nombre().into(), letra: letra(p.nombre()).into(), color: color(&p.color), cara: p.cara().into(), marco: p.frame.as_str().into(), mudo, sordo, habla: !mudo && l.hablan.contains(ses), unido, volumen: if ses.is_empty() { -1 } else { self.guardado.volumenes.get(uid).copied().unwrap_or(100) as i32 } }
         };
         let mut g = vec![uno("", &self.yo.id, l.mudo || l.sin_micro, l.sordo, l.dentro)];
         let mut otros: Vec<_> = l.gente.iter().collect();
@@ -492,10 +538,11 @@ impl App {
         videos.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.0.cmp(&b.0)));
         let emite = l.emite;
         let titulo = self.canales.get(&l.canal).map(|c| self.titulo(c)).unwrap_or_default();
-        let estado = if !l.dentro { "Conectando…" } else if l.mensaje.is_some() && l.inicio.is_none() { "Llamando…" } else { "En llamada" };
-        let (mudo, sordo) = (l.mudo, l.sordo);
+        let estado = if !l.dentro { "Conectando…" } else if l.mensaje.is_some() && l.inicio.is_none() { "Llamando…" } else if l.gente.is_empty() && l.desde.is_none() { "Esperando a alguien" } else { "En llamada" };
+        let (mudo, sordo, canal) = (l.mudo, l.sordo, l.canal.clone());
         self.ui(move |d: &Datos| {
-            d.set_hablantes(ModelRc::new(VecModel::from(g)));
+            poner_hablantes(d, g);
+            d.set_llamada_canal(canal.into());
             d.set_llamada_titulo(titulo.into());
             d.set_llamada_estado(estado.into());
             d.set_mudo(mudo);

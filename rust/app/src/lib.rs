@@ -1,14 +1,19 @@
 #![allow(clippy::unit_arg)]
 
+mod actualizar;
+mod animaciones;
 mod archivos;
 mod caras;
 mod datos;
+mod emojis;
 mod estado;
 mod llamadas;
+mod ordenes;
 #[cfg(feature = "prueba")]
 mod prueba;
 mod sistema;
 mod temas;
+mod texto;
 #[cfg(target_os = "android")]
 pub mod android;
 
@@ -22,7 +27,31 @@ slint::include_modules!();
 
 const CLAVE: &str = "sb_publishable_HwFJ-ZREaEnXYLYeJtrBPQ_IBkNMiUK";
 
-thread_local!(static FORMULARIO: RefCell<Valores> = RefCell::default());
+thread_local! {
+    static FORMULARIO: RefCell<Valores> = RefCell::default();
+    static BORRADORES: RefCell<std::collections::HashMap<String, slint::SharedString>> = RefCell::default();
+    static SITIOS: RefCell<Vec<Fila>> = RefCell::default();
+    static ORDENES: RefCell<Vec<ordenes::Orden>> = RefCell::default();
+}
+
+/// Guarda lo que se estaba escribiendo en un chat y pone lo que había en el otro.
+fn cambiar_borrador(d: &Datos, viejo: &str, nuevo: &str) {
+    BORRADORES.with_borrow_mut(|b| {
+        let t = d.get_borrador();
+        if t.is_empty() { b.remove(viejo) } else { b.insert(viejo.into(), t) };
+        d.set_borrador(b.remove(nuevo).unwrap_or_default());
+    });
+}
+/// Devuelve al cuadro lo que no se pudo enviar.
+fn devolver(d: &Datos, canal: &str, t: String) {
+    if d.get_canal() == canal {
+        if d.get_borrador().is_empty() {
+            d.set_borrador(t.into());
+        }
+    } else if !t.is_empty() {
+        BORRADORES.with_borrow_mut(|b| b.entry(canal.into()).or_insert(t.into()).len());
+    }
+}
 
 #[derive(Clone)]
 pub struct Bus {
@@ -58,6 +87,10 @@ impl Bus {
                 };
                 f.insert(c.id.to_string(), v);
             }
+            for c in campos.iter().filter(|c| c.tipo == "colores") {
+                let o: Vec<_> = c.opciones.iter().collect();
+                o.chunks_exact(3).for_each(|o| drop(f.insert(o[0].to_string(), o[2].to_string())));
+            }
         });
     }
 }
@@ -80,6 +113,7 @@ fn motor(bus: Bus, mut acciones: tokio::sync::mpsc::UnboundedReceiver<Accion>, f
     let bucle = async {
         let (ordenes, ro) = unbounded_channel();
         let (ts, mut sucesos) = unbounded_channel();
+        tokio::spawn(actualizar::vigilar(bus.clone()));
         tokio::spawn(vivo::mantener(api.clone(), ro, ts));
         let (tv, mut voces) = unbounded_channel();
         let mut app = App::new(api, bus, ordenes, tv);
@@ -128,6 +162,39 @@ fn conectar(v: &Ventana, bus: &Bus) {
     let b = bus.clone();
     d.on_saltar(move |i, p| b.enviar(Accion::Saltar(i.parse().unwrap_or(0), p)));
     d.on_tono(|t| temas::rgb(&t).map_or(slint::Color::default(), |c| slint::Color::from_rgb_u8(c[0], c[1], c[2])));
+    d.on_campo_suelto(|k, t| FORMULARIO.with_borrow_mut(|f| drop(f.insert(k.into(), t.into()))));
+    let w = v.as_weak();
+    d.on_sugerir(move |t, n| {
+        let l = w.upgrade().map_or(vec![], |v| ORDENES.with_borrow(|o| ordenes::sugerir(&t, n, v.global::<Datos>().get_gente().iter(), o)));
+        slint::ModelRc::new(slint::VecModel::from(l))
+    });
+    d.on_completar(|t, n, f| ordenes::completar(&t, n, &f));
+    emojis::cargar();
+    let _ = std::fs::remove_dir_all(archivos::temporal());
+    d.on_emojis(|q, _| {
+        let l: Vec<Grupo> = emojis::buscar(&q).into_iter().map(|(t, l)| Grupo { titulo: t.into(), l: slint::ModelRc::new(slint::VecModel::from(l.into_iter().map(Into::into).collect::<Vec<slint::SharedString>>())) }).collect();
+        slint::ModelRc::new(slint::VecModel::from(l))
+    });
+    d.on_animada(|r, f, _| animaciones::actual(&r).unwrap_or(f));
+    d.on_sitios(|q| {
+        let q = emojis::llano(&q);
+        let l = SITIOS.with_borrow(|s| s.iter().filter(|f| emojis::llano(&format!("{} {}", f.texto, f.detalle)).contains(&q)).take(30).cloned().collect::<Vec<_>>());
+        slint::ModelRc::new(slint::VecModel::from(l))
+    });
+    d.on_emoji_usado(|e| emojis::usado(&e));
+    let b = bus.clone();
+    d.on_quitar_adjunto(move |i| b.enviar(Accion::QuitarAdjunto(i as usize)));
+    let b = bus.clone();
+    d.on_corregir(move |i, t| b.enviar(Accion::Pulsar(format!("editar:{i}"), [("texto".to_string(), t.to_string())].into())));
+    let b = bus.clone();
+    d.on_pegar(move || {
+        let l = sistema::pegado();
+        let hay = !l.is_empty();
+        if hay {
+            b.enviar(Accion::Adjuntos(l));
+        }
+        hay
+    });
     caras::conectar(&d, bus);
     let b = bus.clone();
     d.on_llamada(move |a| b.enviar(Accion::Llamada(a.into())));
@@ -139,6 +206,7 @@ fn conectar(v: &Ventana, bus: &Bus) {
     d.on_quitar_adjuntos(move || b.enviar(Accion::Adjuntos(vec![])));
     let b = bus.clone();
     d.on_mas(move || b.enviar(Accion::Mas));
+    actualizar::conectar(v);
     let b = bus.clone();
     d.on_mensaje(move |q, i| b.enviar(Accion::Mensaje(q.into(), i.into())));
     let b = bus.clone();
@@ -175,6 +243,21 @@ pub fn escritorio() -> Result<(), slint::PlatformError> {
     }
 
     conectar(&v, &bus);
+    use slint::winit_030::{winit::event::WindowEvent, EventResult, WinitWindowAccessor};
+    let (b, w) = (bus.clone(), v.as_weak());
+    v.window().on_winit_window_event(move |_, e| {
+        let poner = |si| if let Some(v) = w.upgrade() { v.global::<Datos>().set_soltando(si) };
+        match e {
+            WindowEvent::HoveredFile(_) => poner(true),
+            WindowEvent::HoveredFileCancelled => poner(false),
+            WindowEvent::DroppedFile(p) => {
+                poner(false);
+                b.enviar(Accion::Adjuntos(vec![p.clone()]));
+            }
+            _ => {}
+        }
+        EventResult::Propagate
+    });
     v.window().on_close_requested(|| slint::CloseRequestResponse::HideWindow);
     let b = bus.clone();
     bandeja.on_abrir(move || b.mostrar());

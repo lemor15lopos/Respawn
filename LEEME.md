@@ -14,6 +14,14 @@ Chat con servidores, canales, rangos, llamadas con cámara y pantalla compartida
 | Encender tu cámara o compartir pantalla | Sí | Aún no | Sí |
 | Avisos con la app cerrada | Sí, en segundo plano | Sí, con un aviso fijo | No |
 
+## RespawnIA y sus comandos
+
+- **Hablarle:** `@bot_respawn` o `@RespawnIA` y tu pregunta.
+- **Comandos:** escribe `/` y elige. `/ayuda` los enseña todos: dados, encuestas, sorteos, niveles, cumpleaños, recordatorios, avisos, silencios, expulsiones, tickets, roles con botones, `/resumen`, `/traducir` y más.
+- **Voz:** `/tts entrar` lee en voz alta el chat del canal durante la llamada.
+- **Mencionar personas:** escribe `@` y elige.
+- Se configura en el programa, en **Ajustes del servidor > Bot**.
+
 ## Base de datos (Supabase)
 1. SQL Editor > pega TODO `base_de_datos/respawn.sql` > Run. Debe terminar con «Respawn está al día».
    No borra mensajes, usuarios ni servidores y se puede repetir.

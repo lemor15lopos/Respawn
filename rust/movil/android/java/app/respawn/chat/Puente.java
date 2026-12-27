@@ -8,10 +8,12 @@ import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.PackageInstaller;
 import android.media.AudioAttributes;
 import android.media.RingtoneManager;
 import android.net.Uri;
 import android.provider.MediaStore;
+import android.speech.tts.TextToSpeech;
 import java.io.FileInputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -24,6 +26,7 @@ public final class Puente {
     static volatile Context app;
     static volatile Actividad actividad;
     static volatile boolean llamada;
+    private static volatile TextToSpeech voz;
 
     static native void empezar(Context app, String carpeta);
 
@@ -100,6 +103,46 @@ public final class Puente {
                 if (app.checkSelfPermission("android.permission.RECORD_AUDIO") == 0) return "1";
                 if (v != null) v.runOnUiThread(() -> v.requestPermissions(new String[] {"android.permission.RECORD_AUDIO"}, 2));
                 return "";
+            case "web":
+                try {
+                    app.startActivity(new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(a)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                } catch (android.content.ActivityNotFoundException e) {
+                    return "";
+                }
+                return "1";
+            case "decir":
+                if (a.isEmpty()) {
+                    if (voz != null) voz.stop();
+                } else if (voz == null) {
+                    voz = new TextToSpeech(app, x -> {
+                        if (x != TextToSpeech.SUCCESS) return;
+                        voz.setLanguage(new java.util.Locale("es", "ES"));
+                        voz.speak(a, TextToSpeech.QUEUE_ADD, null, "respawn");
+                    });
+                } else {
+                    voz.speak(a, TextToSpeech.QUEUE_ADD, null, "respawn");
+                }
+                return "1";
+            case "instalar": {
+                if (!app.getPackageManager().canRequestPackageInstalls()) {
+                    app.startActivity(new Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + app.getPackageName())).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                    return "permiso";
+                }
+                PackageInstaller p = app.getPackageManager().getPackageInstaller();
+                PackageInstaller.SessionParams d = new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
+                d.setAppPackageName(app.getPackageName());
+                if (android.os.Build.VERSION.SDK_INT >= 31) d.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED);
+                try (PackageInstaller.Session s = p.openSession(p.createSession(d))) {
+                    try (InputStream e = new FileInputStream(a); OutputStream o = s.openWrite("respawn", 0, new java.io.File(a).length())) {
+                        byte[] m = new byte[65536];
+                        int k;
+                        while ((k = e.read(m)) > 0) o.write(m, 0, k);
+                        s.fsync(o);
+                    }
+                    s.commit(PendingIntent.getBroadcast(app, 9, new Intent(app, Instalado.class), PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_MUTABLE).getIntentSender());
+                }
+                return "1";
+            }
             case "al-fondo":
                 if (v != null) v.runOnUiThread(() -> v.moveTaskToBack(true));
                 return "1";

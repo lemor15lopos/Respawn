@@ -8,9 +8,9 @@ pub const COLORES: [(&str, &str); 7] = [("fondo", "Fondo"), ("fondo2", "Barras")
 
 pub const FUENTES: [(&str, &str); 5] = [("respawn", "Respawn"), ("sistema", "Del sistema"), ("mono", "Monoespaciada"), ("serif", "Con serifa"), ("redonda", "Redonda")];
 #[cfg(not(target_os = "android"))]
-const LETRAS: [(&str, &str); 5] = [("respawn", "Segoe UI"), ("sistema", "Segoe UI"), ("mono", "Consolas"), ("serif", "Georgia"), ("redonda", "Trebuchet MS")];
+const LETRAS: [(&str, &str); 5] = [("respawn", "Onest"), ("sistema", "Segoe UI"), ("mono", "Consolas"), ("serif", "Georgia"), ("redonda", "Trebuchet MS")];
 #[cfg(target_os = "android")]
-const LETRAS: [(&str, &str); 5] = [("respawn", "Roboto"), ("sistema", "Roboto"), ("mono", "Droid Sans Mono"), ("serif", "Noto Serif"), ("redonda", "Roboto")];
+const LETRAS: [(&str, &str); 5] = [("respawn", "Onest"), ("sistema", "Roboto"), ("mono", "Droid Sans Mono"), ("serif", "Noto Serif"), ("redonda", "Roboto")];
 pub const AJUSTES: [(&str, &str); 3] = [("cover", "Llenar la ventana"), ("contain", "Ver entera"), ("auto", "Repetir en mosaico")];
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -64,6 +64,9 @@ pub fn rgb(t: &str) -> Option<[u8; 3]> {
     let n = u32::from_str_radix(h, 16).ok()?;
     Some([(n >> 16) as u8, (n >> 8) as u8, n as u8])
 }
+fn mezcla(a: [u8; 3], b: [u8; 3], p: f32) -> String {
+    format!("#{}", (0..3).map(|i| format!("{:02x}", (b[i] as f32 + (a[i] as f32 - b[i] as f32) * p) as u8)).collect::<String>())
+}
 impl Tema {
     pub fn color(&mut self, k: &str) -> &mut String {
         match k {
@@ -85,15 +88,19 @@ impl Tema {
             }
         }
         self.radio = if self.radio.is_finite() { self.radio.clamp(0.0, 24.0) } else { 14.0 };
-        // «Cristal» usa blancos transparentes: aquí se mezclan con el fondo
+        if !["cristal", "translucido", "synthwave"].contains(&self.efecto.as_str()) {
+            self.efecto = "ninguno".into();
+        }
+        self
+    }
+    /// «Cristal» usa blancos transparentes: aquí se mezclan con el fondo.
+    fn a_la_vista(mut self) -> Self {
         if self.efecto == "cristal" {
             let f = rgb(&self.fondo).unwrap_or_default();
             for (k, a) in [("fondo2", 0.1), ("panel", 0.18)] {
                 let c = rgb(self.color(k)).unwrap_or_default();
-                let m: Vec<String> = (0..3).map(|i| format!("{:02x}", (f[i] as f32 + (c[i] as f32 - f[i] as f32) * a) as u8)).collect();
-                *self.color(k) = format!("#{}", m.concat());
+                *self.color(k) = mezcla(c, f, a);
             }
-            self.efecto = "ninguno".into();
         }
         self
     }
@@ -170,15 +177,21 @@ impl Aspecto {
         let foto = self.fondo.imagen.as_deref().and_then(|i| dato_a_imagen(i, self.fondo.borroso));
         let ajuste = self.fondo.ajuste.clone();
         let alfa = if foto.is_some() { self.fondo.paneles as f32 / 100.0 } else { 1.0 };
-        let (mut t, claro, oscuro) = (self.tema.clone(), self.tema.claro(), self.fondo.oscuro as f32 / 100.0);
+        let (mut t, claro, oscuro) = (self.tema.clone().a_la_vista(), self.tema.claro(), self.fondo.oscuro as f32 / 100.0);
+        let de = |t: &mut Tema, k: &str| rgb(t.color(k)).unwrap_or_default();
+        let (a, a2, f, f2) = (de(&mut t, "acento"), de(&mut t, "acento2"), de(&mut t, "fondo"), de(&mut t, "fondo2"));
+        let (marca2, sup, vent) = (mezcla(a, a2, 0.72), mezcla(f2, f, 0.62), mezcla(f2, a, 0.94));
         let _ = v.upgrade_in_event_loop(move |v| {
+            let pinta = |t: &str| rgb(t).map_or(Color::default(), |c| Color::from_rgb_u8(c[0], c[1], c[2]));
             let mut c = |k: &str| rgb(t.color(k)).map_or(Color::default(), |c| Color::from_rgb_u8(c[0], c[1], c[2]));
             let g = v.global::<T>();
             g.set_base(c("fondo"));
             g.set_fondo(c("fondo").with_alpha(alfa));
             g.set_fondo2(c("fondo2").with_alpha(alfa));
             g.set_panel(c("panel").with_alpha(alfa.max(0.6)));
-            g.set_ventana(c("fondo2"));
+            g.set_ventana(pinta(&vent));
+            g.set_marca2(pinta(&marca2));
+            g.set_sup(pinta(&sup).with_alpha(alfa));
             g.set_texto(c("texto"));
             g.set_suave(c("suave"));
             g.set_acento(c("acento"));
@@ -187,6 +200,7 @@ impl Aspecto {
             if let Some((_, l)) = LETRAS.iter().find(|l| l.0 == t.fuente) {
                 g.set_letra((*l).into());
             }
+            g.set_efecto(t.efecto.as_str().into());
             g.set_compacto(t.compacto);
             g.set_radio(t.radio);
             d.set_ajuste(ajuste.into());
@@ -204,7 +218,7 @@ mod pruebas {
     #[test]
     fn temas() {
         let l = listos();
-        assert!(l.len() >= 3 && l.iter().any(|t| t.claro()) && l.iter().all(|t| t.efecto != "cristal"));
+        assert!(l.len() >= 3 && l.iter().any(|t| t.claro()));
         let a = leer(br##"{"nombre":"X","fondo":"#ffffff","panel":"url(malo)","fondoApp":{"imagen":"https://malo.es/a.png","paneles":3}}"##).unwrap();
         assert_eq!((a.tema.claro(), a.tema.panel.as_str(), a.fondo.paneles), (true, "#1b2033", 15));
         assert!(dato_a_imagen(a.fondo.imagen.as_deref().unwrap(), 0).is_none() && leer(b"nada").is_err());

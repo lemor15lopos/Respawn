@@ -8,6 +8,8 @@ Una por línea. `{usuario}` se cambia por quien la escribe.
     !hola = ¡Hola, {usuario}!
     !normas = Respeto, nada de spam y a jugar
 
+Si una orden de tu bot empieza por `/` y se llama igual que un comando de RespawnIA, manda la de tu bot.
+
 ## 2. Con IA
 Marca «Contestar con IA», describe su personalidad y menciónalo: `@tubot ¿qué juego me recomiendas?`
 Cada bot contesta como mucho 60 veces al día.
