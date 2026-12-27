@@ -7,44 +7,71 @@
 <title>Respawn</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icono.svg">
-<link rel="stylesheet" href="estilo.css?v=5">
+<link rel="apple-touch-icon" href="icono192.png">
+<link rel="stylesheet" href="estilo.css?v=7">
 </head>
 <body>
+<div id="fondo" aria-hidden="true"></div>
 <form id="login" class="tarjeta" hidden>
-  <h1>RESPAWN</h1>
+  <img src="icono.svg" alt="" width="64" height="64">
+  <h1>Respawn</h1>
   <p>Tu escuadrón te espera</p>
-  <input id="usuario" placeholder="Usuario (solo para registrarse)" autocomplete="username">
-  <input id="email" type="email" placeholder="Correo" required autocomplete="email">
-  <input id="clave" type="password" placeholder="Contraseña (mín. 6)" required minlength="6">
-  <button value="entrar">Entrar</button>
-  <button value="crear" class="sec">Crear cuenta</button>
+  <div class="pestanas"><button type="button" id="modo-entrar">Entrar</button><button type="button" id="modo-crear" class="sec">Crear cuenta</button></div>
+  <label id="campo-usuario" hidden>Nombre de usuario<input id="usuario" autocomplete="username" autocapitalize="none" maxlength="20"></label>
+  <label>Correo<input id="email" type="email" required autocomplete="email"></label>
+  <label>Contraseña<input id="clave" type="password" required minlength="6" autocomplete="current-password"></label>
+  <button id="acceder">Entrar</button>
   <output id="aviso"></output>
 </form>
 <div id="app" hidden>
-  <nav id="rail"></nav>
-  <aside id="lista"></aside>
+  <nav id="rail" aria-label="Servidores"></nav>
+  <aside id="lista" aria-label="Chats"></aside>
   <main>
-    <header><button id="menu" class="sec" aria-label="Menú">☰</button><b id="titulo">Elige un chat</b><span id="tema-canal"></span><small id="escribiendo"></small><button type="button" id="ver-fijados" class="sec" title="Fijados" hidden>📌</button><button type="button" id="ver-miembros" class="sec" title="Miembros" hidden>👥</button></header>
-    <ol id="mensajes"></ol>
-    <div id="emojis" hidden></div>
-    <div id="pendientes"></div>
-    <form id="enviar">
-      <button type="button" id="adjuntar" class="sec" title="Archivo">📎</button>
-      <button type="button" id="captura" class="sec" title="Captura de pantalla">🖥️</button>
-      <button type="button" id="voz" class="sec" title="Nota de voz">🎙️</button>
-      <button type="button" id="cara" class="sec" title="Emojis">😀</button>
-      <textarea id="texto" rows="1" maxlength="2000" placeholder="Mensaje…" disabled></textarea>
-      <button title="Enviar">➤</button>
-    </form>
-    <input id="archivo" type="file" multiple hidden>
+    <header>
+      <button type="button" id="menu" class="plano" title="Menú"></button>
+      <span id="emblema"></span><b id="titulo"></b><span id="tema-canal"></span><span class="hueco"></span>
+      <button type="button" id="llamar" class="plano" title="Llamar" hidden></button>
+      <button type="button" id="buscar" class="plano" title="Buscar en este chat" hidden></button>
+      <button type="button" id="silenciar" class="plano" hidden></button>
+      <button type="button" id="ver-fijados" class="plano" title="Mensajes fijados" hidden></button>
+      <button type="button" id="ver-miembros" class="plano" title="Miembros" hidden></button>
+    </header>
+    <div id="conexion" role="status" hidden>Sin conexión. Reconectando…</div>
+    <section id="llamada" aria-label="Llamada" hidden></section>
+    <section id="vacio"></section>
+    <div id="hilo" hidden><div id="inicio" hidden></div><ol id="mensajes"></ol></div>
+    <button type="button" id="bajar" hidden></button>
+    <div id="pie" hidden>
+      <div id="sugerencias" role="listbox" hidden></div>
+      <div id="emojis" hidden></div>
+      <div id="respondiendo" hidden></div>
+      <div id="pendientes"></div>
+      <form id="enviar">
+        <button type="button" id="adjuntar" class="plano" title="Adjuntar archivo"></button>
+        <button type="button" id="captura" class="plano" title="Captura de pantalla"></button>
+        <textarea id="texto" rows="1" maxlength="2000" aria-label="Mensaje" disabled></textarea>
+        <button type="button" id="voz" class="plano" title="Nota de voz"></button>
+        <button type="button" id="cara" class="plano" title="Emojis"></button>
+        <button id="mandar" title="Enviar"></button>
+      </form>
+      <small id="escribiendo" role="status"></small>
+    </div>
   </main>
-  <aside id="miembros" hidden></aside>
+  <aside id="miembros" aria-label="Miembros" hidden></aside>
 </div>
 <dialog id="dlg"></dialog>
+<dialog id="visor"></dialog>
+<dialog id="entrante"></dialog>
+<dialog id="recorte"></dialog>
+<div id="tostadas" popover="manual" role="status"></div>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-<script src="config.js?v=5"></script>
-<script src="temas.js?v=5"></script>
-<script src="servidores.js?v=5"></script>
-<script src="app.js?v=5"></script>
+<script src="config.js?v=7"></script>
+<script src="temas.js?v=7"></script>
+<script src="iconos.js?v=7"></script>
+<script src="texto.js?v=7"></script>
+<script src="servidores.js?v=7"></script>
+<script src="sonidos.js?v=7"></script>
+<script src="llamadas.js?v=7"></script>
+<script src="app.js?v=7"></script>
 </body>
 </html>
