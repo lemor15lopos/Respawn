@@ -7,7 +7,7 @@
 <title>Respawn</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icono.svg">
-<link rel="stylesheet" href="estilo.css">
+<link rel="stylesheet" href="estilo.css?v=3">
 </head>
 <body>
 <form id="login" class="tarjeta" hidden>
@@ -24,15 +24,25 @@
   <nav id="rail"></nav>
   <aside id="lista"></aside>
   <main>
-    <header><button id="menu" class="sec" aria-label="Menú">☰</button><b id="titulo">Elige un chat</b></header>
+    <header><button id="menu" class="sec" aria-label="Menú">☰</button><b id="titulo">Elige un chat</b><small id="escribiendo"></small></header>
     <ol id="mensajes"></ol>
-    <form id="enviar"><input id="texto" maxlength="2000" placeholder="Escribe un mensaje…" autocomplete="off" disabled><button>➤</button></form>
+    <div id="emojis" hidden></div>
+    <div id="pendientes"></div>
+    <form id="enviar">
+      <button type="button" id="adjuntar" class="sec" title="Archivo">📎</button>
+      <button type="button" id="captura" class="sec" title="Captura de pantalla">🖥️</button>
+      <button type="button" id="voz" class="sec" title="Nota de voz">🎙️</button>
+      <button type="button" id="cara" class="sec" title="Emojis">😀</button>
+      <textarea id="texto" rows="1" maxlength="2000" placeholder="Mensaje…" disabled></textarea>
+      <button title="Enviar">➤</button>
+    </form>
+    <input id="archivo" type="file" multiple hidden>
   </main>
 </div>
 <dialog id="dlg"></dialog>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-<script src="config.js?v=2"></script>
-<script src="temas.js"></script>
-<script src="app.js"></script>
+<script src="config.js?v=3"></script>
+<script src="temas.js?v=3"></script>
+<script src="app.js?v=3"></script>
 </body>
 </html>
