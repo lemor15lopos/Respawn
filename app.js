@@ -5,6 +5,9 @@ const boton = (txt, fn, cls="sec") => el("button",{type:"button",textContent:txt
 function botonIcono(ic,titulo,fn,cls="plano"){
   const b=el("button",{type:"button",className:cls,title:titulo,onclick:fn},icono(ic)); b.setAttribute("aria-label",titulo); return b;
 }
+const interruptor=(t,detalle,checked,fn)=>el("label",{className:"linea"},el("input",{type:"checkbox",checked,onchange:fn}),el("span",{},t,...(detalle?[el("small",{textContent:detalle})]:[])));
+const renglon=(delante,t,detalle,fn,...extra)=>el("div",{className:"renglon"},el("button",{type:"button",className:"sec",onclick:fn,disabled:!fn},delante,el("span",{},el("b",{className:"corto",textContent:t}),...(detalle?[el("small",{className:"corto",textContent:detalle})]:[])),icono(fn?"derecha":"candado")),...extra);
+const subtitulo=t=>el("h3",{textContent:t});
 const MAX = 50*1024*1024, PAGINA = 50, LARGO = 2000;
 const ESTADOS = {online:"En línea",ausente:"Ausente",ocupado:"Ocupado",invisible:"Invisible"};
 const guardado = {
@@ -57,10 +60,18 @@ const tactil = () => matchMedia("(pointer:coarse)").matches;
 
 /* ---------- ventanas ---------- */
 function dialogo(titulo,...nodos){
-  $("#dlg").classList.remove("lateral");
+  $("#dlg").classList.remove("lateral","ajustes");
   $("#dlg").replaceChildren(el("form",{onsubmit:e=>e.preventDefault()},
     el("div",{className:"cabecera"},el("h2",{textContent:titulo}),botonIcono("cerrar","Cerrar",()=>$("#dlg").close())),...nodos));
   if(!$("#dlg").open) $("#dlg").showModal();
+}
+// Ventana de ajustes: secciones a un lado y contenido al otro. secciones: [nombre, icono, explicación, abrir]
+function ventana(titulo,secciones,actual,nodos,{dentro="",pie=[]}={}){
+  const d=$("#dlg"), s=secciones.find(x=>x[0]===actual), y=d.dataset.seccion===actual+dentro?d.querySelector(".hoja")?.scrollTop||0:0;
+  dialogo("",el("nav",{className:"pestanas"},el("b",{className:"corto",textContent:titulo}),
+      ...secciones.map(([n,ic,,ir])=>{ const b=boton("",ir,"sec"+(n===actual?" activo":"")); b.append(icono(ic),el("span",{textContent:n})); return b; }),el("span",{className:"hueco"}),...pie),
+    el("section",{className:"hoja"},el("header",{},...(dentro?[botonIcono("izquierda","Volver",s[3])]:[]),el("div",{},el("h2",{textContent:dentro||actual}),...(dentro?[]:[el("small",{textContent:s[2]})])),botonIcono("cerrar","Cerrar",()=>d.close())),...nodos));
+  d.querySelector(".cabecera").remove(); d.classList.add("ajustes"); d.dataset.seccion=actual+dentro; d.querySelector(".hoja").scrollTop=y; d.querySelector("nav .activo").scrollIntoView({block:"nearest",inline:"center"});
 }
 // Aviso breve que no interrumpe. Se vuelve a mostrar para quedar por encima de las ventanas
 function avisar(t){
@@ -181,6 +192,13 @@ async function subirImagen(f,tipo){
   const r=await db.storage.from("perfiles").upload(ruta,f,{contentType:f.type,cacheControl:"31536000"}); if(r.error) throw r.error;
   return ruta;
 }
+const MIOS=[["Mi perfil","cara","Así te ven los demás",()=>editarPerfil()],["Apariencia","paleta","Fondo, temas, colores y letra",()=>{ temaAparte=false; dialogoTema(); }],
+  ["Voz y micrófono","micro","Qué micrófono usas y qué se oye de tu casa",()=>tel.dispositivos()],["Sonidos y avisos","campana","Cómo suena Respawn",()=>dialogoAvisos()]];
+function mios(actual,...nodos){
+  const salir=boton("",async()=>{await db.auth.signOut();location.reload()},"sec salir"); salir.append(icono("salir"),el("span",{textContent:"Cerrar sesión"}));
+  ventana("Tus ajustes",MIOS,actual,nodos,{pie:[salir]});
+}
+let temaAparte=false;
 function editarPerfil(){
   const campo=(t,n)=>el("label",{},t,n);
   const mote=el("input",{value:yo.display_name||"",maxLength:30,placeholder:yo.username});
@@ -209,13 +227,13 @@ function editarPerfil(){
       perfiles.set(yo.id,yo); anunciar(); $("#dlg").close(); pintarLista(); if(canal) repintar(); avisar("Perfil guardado");
     }catch(x){ avisar(x.message); guardar.disabled=false; }
   },"");
-  dialogo("Tu perfil",arriba,cara,
+  mios("Mi perfil",arriba,cara,
     el("div",{className:"fila"},boton("Cambiar foto",()=>poner("avatar",cara),""),boton("Quitar foto",()=>quitarla("avatar",cara))),
     el("div",{className:"fila"},boton("Cambiar portada",()=>poner("portada",arriba)),boton("Quitar portada",()=>quitarla("portada",arriba))),
     campo("Nombre visible",mote),campo("Sobre ti",bio),campo("Estado",estado),
     campo("Marco",marco),
     el("div",{className:"fila"},campo("Color del nombre",color),campo("Color de portada",fondo)),
-    guardar,boton("Cerrar sesión",async()=>{await db.auth.signOut();location.reload()}));
+    guardar);
 }
 
 /* ---------- entrada ---------- */
@@ -259,9 +277,9 @@ async function entrar(){
   if(yo.status===undefined) avisar("Falta ejecutar mejoras.sql en Supabase (SQL Editor).");
   for(const [id,x] of guardado.leer("sinleer:"+yo.id,[])) sinLeer.set(id,x);
   visto=guardado.leer("visto:"+yo.id,0);
-  srv=Servidores({db,ok,invitar,dialogo,pedir,avisar,confirmar,avatar,nombre,perfiles,cargarPerfiles,publica,subirImagen,esAmigo:async u=>(await cargarAmistades()).some(f=>f.accepted&&otro(f)===u),elegirFoto,portada,verPerfil,accionesPerfil,cerrarChat,pintarRail,enLinea,resumirMensaje,quienHabla,entrarVoz:async id=>{ await irA(id); tel.unirse(id); },
+  srv=Servidores({db,ok,invitar,dialogo,ventana,pedir,avisar,confirmar,avatar,nombre,perfiles,cargarPerfiles,publica,subirImagen,esAmigo:async u=>(await cargarAmistades()).some(f=>f.accepted&&otro(f)===u),elegirFoto,portada,verPerfil,accionesPerfil,cerrarChat,pintarRail,enLinea,resumirMensaje,quienHabla,entrarVoz:async id=>{ await irA(id); tel.unirse(id); },
     yo:()=>yo, canal:()=>canal, refrescar, irAAmigos:()=>{vista="amigos";cerrarChat();pintarRail();pintarLista()}});
-  tel=Llamadas({ db,ok,avisar,dialogo,nombre,perfiles,avatar,portada,cargarPerfiles,irA,tituloDe,anunciar,yo:()=>yo,canal:()=>canal,indice:()=>indice,
+  tel=Llamadas({ db,ok,avisar,dialogo,mios,nombre,perfiles,avatar,portada,cargarPerfiles,irA,tituloDe,anunciar,yo:()=>yo,canal:()=>canal,indice:()=>indice,
     silenciado:id=>silenciados.has(id),mostrar:m=>{ if(m.channel_id===canal){ const f=alFinal(); pintarMensaje(m); if(f) abajo(); } }});
   if(window.Notification?.permission==="default") addEventListener("click",()=>Notification.requestPermission(),{once:true});
   cerrarChat();
@@ -404,8 +422,8 @@ async function llega(m){
 }
 document.addEventListener("visibilitychange",()=>{ if(!document.hidden && canal) marcarLeido(canal); });
 function dialogoAvisos(){
-  const linea=(t,v,fn)=>el("label",{className:"linea"},el("input",{type:"checkbox",checked:v,onchange:fn}),t);
-  dialogo("Sonidos y avisos",
+  const linea=(t,v,fn)=>interruptor(t,"",v,fn);
+  mios("Sonidos y avisos",
     linea("Sonidos de mensajes",guardado.leer("sonido",true),e=>{ guardado.poner("sonido",e.target.checked); if(e.target.checked) Sonidos.tocar("mensaje"); }),
     linea("Sonidos de llamadas",guardado.leer("sonidoLlamadas",true),e=>{ guardado.poner("sonidoLlamadas",e.target.checked); if(e.target.checked) Sonidos.tocar("entra"); }),
     el("label",{},"Estilo",el("select",{onchange:e=>{ Sonidos.cambiar({estilo:e.target.value}); Sonidos.tocar("mencion",true); }},...Object.entries(ESTILOS).map(([v,t])=>el("option",{value:v,textContent:t,selected:v===Sonidos.ajustes().estilo})))),
@@ -437,7 +455,7 @@ function pintarRail(){
       if(foto) b.style.background=`url("${foto}") center/cover`;
       b.title=s.name; b.setAttribute("aria-label",s.name); b.dataset.id=s.id; return b;}),
     lado("mas","Crear o unirse a un servidor",dialogoServidor), el("span",{className:"hueco"}),
-    lado("buscar","Ir a un chat (Ctrl+K)",saltador), lado("paleta","Personalizar: fondo y temas",dialogoTema), lado("campana","Sonidos y avisos",dialogoAvisos));
+    lado("buscar","Ir a un chat (Ctrl+K)",saltador), lado("paleta","Personalizar: fondo y temas",()=>{ temaAparte=true; dialogoTema(); }), lado("campana","Sonidos y avisos",dialogoAvisos));
   pintarGlobos();
 }
 async function pintarLista(){
@@ -753,6 +771,28 @@ function cita(id){
   }
   return caja;
 }
+// Vista previa del primer enlace. La pide el servidor: la web enlazada no ve quién lee el chat
+const vistas=new Map();
+function enlaceDe(t){
+  let l=t.replace(/```[\s\S]*?```|`[^`]*`|\|\|[\s\S]+?\|\||<https?:[^>]*>/g," ").match(/https?:\/\/[^\s<>"]+/)?.[0].replace(/[.,;:!?'*_~]+$/,"")||"";
+  if(l.endsWith(")") && !l.includes("(")) l=l.replace(/[).,]+$/,"");
+  return l.includes("invitacion=")?"":l;
+}
+function vistaPrevia(url){
+  const caja=el("div",{className:"vista",hidden:true});
+  const poner=v=>{
+    if(!v || !v.titulo&&!v.foto) return;
+    const pegado=alFinal(), a=(cls,...h)=>el("a",{href:url,target:"_blank",rel:"noopener noreferrer",className:cls},...h);
+    caja.append(el("small",{textContent:v.sitio}),...(v.titulo?[a("",v.titulo)]:[]),...(v.texto?[el("p",{textContent:v.texto})]:[]),
+      ...(/^data:image\/(png|jpeg|gif|webp);base64,/.test(v.foto)?[a("foto",el("img",{alt:"",decoding:"async",onload:()=>{ if(pegado) abajo(); },src:v.foto}))]:[]));
+    caja.hidden=false; if(pegado) abajo();
+  };
+  const ya=vistas.get(url);
+  if(ya && !ya.then){ poner(ya.v); return caja; }
+  const p=ya||db.functions.invoke("vista",{body:{url}}).then(r=>r.error?null:r.data).catch(()=>null).then(v=>{ vistas.set(url,{v}); return v; });
+  if(!ya){ if(vistas.size>60) vistas.delete(vistas.keys().next().value); vistas.set(url,p); }
+  p.then(poner); return caja;
+}
 const mismoDia = (a,b) => new Date(a).toDateString()===new Date(b).toDateString();
 function dia(f){
   const d=new Date(f), hoy=new Date(), ayer=new Date(); ayer.setDate(hoy.getDate()-1);
@@ -812,6 +852,7 @@ function pintarMensaje(m){
   if(m.card?.buttons && m.user_id===BOT) cuerpo.append(botones(m));
   if(m.pinned) cabeza.append(icono("fijar"));
   if(m.file_path) cuerpo.append(adjunto(m));
+  const enlace=bloqueados.has(m.user_id)&&!destapados.has(m.id)?"":enlaceDe(texto); if(enlace) cuerpo.append(vistaPrevia(enlace));
   if(bloqueados.has(m.user_id) && !destapados.has(m.id)) cuerpo.replaceChildren(cabeza,el("button",{type:"button",className:"tapado",textContent:"Mensaje de alguien a quien has bloqueado. Pulsa para verlo.",onclick:()=>{ destapados.add(m.id); pintarMensaje(m); }}));
   else { const f=filaReacciones(m.id); if(f) cuerpo.append(f); }
   const li=el("li",{id:"m"+m.id,className:(mio?"mio":"")+(!mio&&meNombra(m)?" nombrado":"")+(viejo?.classList.contains("corte")?" corte":"")},
@@ -1080,14 +1121,14 @@ function dialogoTema(){
     const u=URL.createObjectURL(new Blob([JSON.stringify({...tema,...(fondo.imagen?{fondoApp:fondo}:{})},null,1)],{type:"application/json"}));
     el("a",{href:u,download:(n.replace(/[^\p{L}\p{N} _-]/gu,"")||"tema")+".tema"}).click(); setTimeout(()=>URL.revokeObjectURL(u),5000);
   };
-  const titulo=t=>el("h3",{textContent:t});
-  dialogo("Personalizar",titulo("Fondo"),marco,...deFondo,titulo("Temas"),rapidos,titulo("Tus colores"),colores,
+  const titulo=subtitulo;
+  (temaAparte?(...x)=>dialogo("Personalizar",...x):(...x)=>mios("Apariencia",...x))(titulo("Fondo"),marco,...deFondo,titulo("Temas"),rapidos,titulo("Tus colores"),colores,
     titulo("Estilo"),el("label",{},"Efecto",opciones(EFECTOS,"efecto")),el("label",{},"Letra",opciones(Object.keys(FUENTES),"fuente")),
-    barra("Redondez",0,24,tema.radio,v=>cambiar("radio",v)),el("label",{className:"linea"},compacto,"Mensajes compactos"),
+    barra("Redondez",0,24,tema.radio,v=>cambiar("radio",v)),el("label",{className:"linea"},compacto,el("span",{},"Mensajes compactos",el("small",{textContent:"Caben más en pantalla"}))),
     titulo("Compartir"),el("div",{className:"fila"},boton("Guardar mi tema",exportar),boton("Instalar un .tema",instalar)),
     el("small",{textContent:"El archivo incluye tus colores y tu imagen. Pásaselo a un amigo y tendrá tu misma app."}),
     boton("Volver al original",()=>confirmar("Volver al original","Se quitarán tus colores y tu imagen de fondo.","Restaurar",()=>{ guardarTema(BASE); guardarFondo({...FONDO}); })));
-  d.classList.add("lateral"); d.scrollTop=y;
+  if(temaAparte){ d.classList.add("lateral"); d.scrollTop=y; }
 }
 entrar().catch(x=>{ console.error(x); if(!yo){ $("#login").hidden=false; $("#aviso").textContent="No se pudo conectar. Recarga para reintentarlo."; } });
 }

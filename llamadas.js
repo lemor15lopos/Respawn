@@ -147,7 +147,7 @@ function crearPar(l,ses,uid){
   };
   pc.ontrack=({track,streams:[s]})=>{
     if(!s) return; p.flujos.set(s.id,s);
-    s.onremovetrack=()=>{ if(!s.getTracks().length){ p.flujos.delete(s.id); p.audios.get(s.id)?.remove(); p.audios.delete(s.id); } pintar(); };
+    s.onremovetrack=()=>{ if(!s.getTracks().length){ p.flujos.delete(s.id); const a=p.audios.get(s.id); if(a) callar(a); p.audios.delete(s.id); } pintar(); };
     if(track.kind==="audio" && !p.audios.has(s.id)){
       const a=el("audio",{autoplay:true,srcObject:s,hidden:true}); p.audios.set(s.id,a); document.body.append(a);
       const sal=guardado.leer("altavoz",""); if(sal) a.setSinkId?.(sal).catch(()=>{});
@@ -173,7 +173,7 @@ function vigilar(l){
     if(p.pc.signalingState==="have-local-offer") enviar(l,p,{desc:{type:d.type,sdp:d.sdp}}); else p.pc.restartIce();
   }
 }
-function cerrarPar(l,p){ l.pares.delete(p.ses); clearTimeout(p.envio); p.pc.onconnectionstatechange=null; p.pc.close(); p.audios.forEach(a=>{ a.srcObject=null; a.remove(); }); l.medidores?.get(p.ses)?.f.disconnect(); l.medidores?.delete(p.ses); }
+function cerrarPar(l,p){ l.pares.delete(p.ses); clearTimeout(p.envio); p.pc.onconnectionstatechange=null; p.pc.close(); p.audios.forEach(callar); l.medidores?.get(p.ses)?.f.disconnect(); l.medidores?.delete(p.ses); }
 const enviar = (l,p,x) => l.ch?.send({type:"broadcast",event:"senal",payload:{de:l.ses,u:app.yo().id,para:p.ses,...x}});
 function recibir(l,x){
   if(!vigente(l) || x?.para!==l.ses || !l.permitidos.has(x.u) || x.u===app.yo().id) return;
@@ -241,7 +241,22 @@ function ensordecer(v){
   const l=L; if(!l) return; l.sordo=v??!l.sordo; if(v===undefined) Sonidos.tocar(l.sordo?"silenciar":"activar"); if(l.sordo&&l.voz){ l.mudo=true; l.voz.getAudioTracks().forEach(t=>t.enabled=false); }
   l.pares.forEach(p=>volumen(l,p)); contarme(l); pintar();
 }
-function volumen(l,p){ const v=guardado.leer("volumen:"+p.uid,100)/100; p.audios.forEach(a=>{ a.volume=Math.min(1,Math.max(0,v)); a.muted=l.sordo; }); }
+function volumen(l,p){
+  const v=Math.min(4,Math.max(0,guardado.leer("volumen:"+p.uid,100)/100));
+  p.audios.forEach(a=>{ if(v>1) amplificar(a); if(a.ganancia) a.ganancia.gain.value=v; a.volume=a.ganancia?1:v; a.muted=l.sordo; });
+}
+// El navegador no pasa del 100 %: por encima se amplifica, con un limitador para que no chirríe
+function amplificar(a){
+  if(a.ganancia) return;
+  try{
+    const c=contexto(), s=a.srcObject, g=c.createGain(), k=c.createDynamicsCompressor(), d=c.createMediaStreamDestination();
+    k.threshold.value=-3; k.knee.value=3; k.ratio.value=20; k.attack.value=.002; k.release.value=.1;
+    a.fuente=c.createMediaStreamSource(s); a.fuente.connect(g).connect(k).connect(d);
+    a.crudo=el("audio",{muted:true,srcObject:s}); a.crudo.play().catch(()=>{});
+    a.srcObject=d.stream; a.ganancia=g; a.play().catch(()=>{});
+  }catch{}
+}
+function callar(a){ a.fuente?.disconnect(); if(a.crudo) a.crudo.srcObject=null; a.srcObject=null; a.remove(); }
 async function alternar(que){
   const l=L; if(!l) return;
   if(l[que]) return apagar(l,que);
@@ -263,10 +278,10 @@ async function dispositivos(){
   const d=await navigator.mediaDevices.enumerateDevices();
   const lista=(tipo,clave,fn)=>el("select",{onchange:e=>{ guardado.poner(clave,e.target.value); fn(e.target.value); }},el("option",{value:"",textContent:"El del sistema"}),
     ...d.filter(x=>x.kind===tipo&&x.deviceId&&x.deviceId!=="default").map(x=>el("option",{value:x.deviceId,textContent:x.label||"Dispositivo",selected:x.deviceId===guardado.leer(clave,"")})));
-  dialogo("Sonido de la llamada",el("label",{},"Micrófono",lista("audioinput","micro",cambiarMicro)),
+  app.mios("Voz y micrófono",subtitulo("Dispositivos"),el("label",{},"Micrófono",lista("audioinput","micro",cambiarMicro)),
     el("label",{},"Altavoz",lista("audiooutput","altavoz",id=>L?.pares.forEach(p=>p.audios.forEach(a=>a.setSinkId?.(id).catch(()=>avisar("No se pudo cambiar el altavoz")))))),
-    el("label",{},"Ruido de fondo",el("select",{id:"limpieza",onchange:e=>{ guardado.poner("limpieza",e.target.value); cambiarMicro(); }},...Object.entries({ruido:"Quitar el ruido",voz:"Aislamiento de voz",nada:"No quitar nada"}).map(([value,textContent])=>el("option",{value,textContent,selected:value===limpieza()})))),
-    el("small",{textContent:"«Aislamiento de voz» deja pasar solo tu voz: calla la tele y a la gente que hable más lejos que tú. Funciona mejor con el micrófono cerca de la boca."}),
+    subtitulo("Ruido de fondo"),...[["ruido","Quitar el ruido","Calla el ventilador, el teclado y los ruidos de fondo. Va bien para casi todo el mundo."],["voz","Aislamiento de voz","Deja pasar solo tu voz: calla también la tele y a la gente que hable más lejos que tú. Acerca el micrófono a la boca."],["nada","No quitar nada","Tu micrófono tal cual, para música o micros de estudio."]].map(([value,n,d])=>
+      el("label",{className:"opcion"},el("input",{type:"radio",name:"limpieza",value,checked:value===limpieza(),onchange:()=>{ guardado.poner("limpieza",value); cambiarMicro(); }}),el("span",{},el("b",{textContent:n}),el("small",{textContent:d})))),
     el("small",{textContent:"El volumen de cada persona se ajusta en su recuadro. Ctrl+Mayús+M silencia el micrófono."}));
 }
 async function cambiarMicro(){
@@ -325,8 +340,8 @@ function ficha(l,ses,uid,m,p){
     const q=perfiles.get(uid); n.style.setProperty("--tono",q?.color||"");
     n.querySelector("video").onclick=e=>ampliar(e.target);
     if(p){
-      const v=el("input",{type:"range",min:0,max:100,value:guardado.leer("volumen:"+uid,100),title:"Volumen de "+nombre(perfiles.get(uid)),oninput:e=>{ guardado.poner("volumen:"+uid,+e.target.value); volumen(l,l.pares.get(ses)||p); }});
-      v.setAttribute("aria-label",v.title); n.append(v);
+      const v=el("input",{type:"range",min:0,max:400,step:5,value:guardado.leer("volumen:"+uid,100),title:"Volumen de "+nombre(perfiles.get(uid)),oninput:e=>{ cuanto.textContent=e.target.value+" %"; guardado.poner("volumen:"+uid,+e.target.value); volumen(l,l.pares.get(ses)||p); }});
+      v.setAttribute("aria-label",v.title); const cuanto=el("b",{textContent:v.value+" %"}); n.append(el("div",{className:"nivel"},icono("altavoz"),v,cuanto));
     }
     l.nodos.set(ses,n);
   }
@@ -371,5 +386,5 @@ function pintar(){
 }
 document.addEventListener("keydown",e=>{ if(L && e.ctrlKey && e.shiftKey && e.key.toLowerCase()==="m"){ e.preventDefault(); mudo(); } });
 $("#llamar").onclick=()=>{ const c=app.canal(); if(!c) return; L?.canal===c?colgar():unirse(c); };
-return {pedirMicro,unirse,colgar,pintar,revisar,mensajeNuevo,mensajeCambiado,barra,canal:()=>L?.canal||null};
+return {pedirMicro,dispositivos,unirse,colgar,pintar,revisar,mensajeNuevo,mensajeCambiado,barra,canal:()=>L?.canal||null};
 }

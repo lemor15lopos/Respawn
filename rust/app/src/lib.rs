@@ -82,7 +82,7 @@ impl Bus {
                 let v = match c.tipo.as_str() {
                     "texto" | "area" | "color" | "barra" => c.valor.to_string(),
                     "casilla" => if c.marcado { "1" } else { "0" }.into(),
-                    "lista" => c.indice.to_string(),
+                    "lista" | "opcion" => c.indice.to_string(),
                     _ => continue,
                 };
                 f.insert(c.id.to_string(), v);
@@ -162,6 +162,7 @@ fn conectar(v: &Ventana, bus: &Bus) {
     let b = bus.clone();
     d.on_saltar(move |i, p| b.enviar(Accion::Saltar(i.parse().unwrap_or(0), p)));
     d.on_tono(|t| temas::rgb(&t).map_or(slint::Color::default(), |c| slint::Color::from_rgb_u8(c[0], c[1], c[2])));
+    d.set_mi_version(env!("CARGO_PKG_VERSION").into());
     d.on_campo_suelto(|k, t| FORMULARIO.with_borrow_mut(|f| drop(f.insert(k.into(), t.into()))));
     let w = v.as_weak();
     d.on_sugerir(move |t, n| {
@@ -245,7 +246,11 @@ pub fn escritorio() -> Result<(), slint::PlatformError> {
     conectar(&v, &bus);
     use slint::winit_030::{winit::event::WindowEvent, EventResult, WinitWindowAccessor};
     let (b, w) = (bus.clone(), v.as_weak());
+    let mut barra = false;
     v.window().on_winit_window_event(move |_, e| {
+        if !barra || matches!(e, WindowEvent::Focused(true)) {
+            barra = w.upgrade().is_some_and(|v| temas::pintar_barra(&v));
+        }
         let poner = |si| if let Some(v) = w.upgrade() { v.global::<Datos>().set_soltando(si) };
         match e {
             WindowEvent::HoveredFile(_) => poner(true),

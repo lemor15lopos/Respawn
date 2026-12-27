@@ -67,6 +67,25 @@ pub fn rgb(t: &str) -> Option<[u8; 3]> {
 fn mezcla(a: [u8; 3], b: [u8; 3], p: f32) -> String {
     format!("#{}", (0..3).map(|i| format!("{:02x}", (b[i] as f32 + (a[i] as f32 - b[i] as f32) * p) as u8)).collect::<String>())
 }
+type Tinta = [u8; 3];
+static BARRA: std::sync::Mutex<Option<(Tinta, Tinta)>> = std::sync::Mutex::new(None);
+
+/// La barra de título de Windows, del color del tema.
+#[cfg(windows)]
+pub fn pintar_barra(v: &Ventana) -> bool {
+    use slint::{winit_030::{winit::platform::windows::{Color, WindowExtWindows}, WinitWindowAccessor}, ComponentHandle};
+    let Some((f, t)) = *BARRA.lock().unwrap() else { return false };
+    let c = |x: Tinta| Color::from_rgb(x[0], x[1], x[2]);
+    v.window().with_winit_window(|w| {
+        w.set_title_background_color(Some(c(f)));
+        w.set_border_color(Some(c(f)));
+        w.set_title_text_color(c(t));
+    }).is_some()
+}
+#[cfg(not(windows))]
+pub fn pintar_barra(_: &Ventana) -> bool {
+    true
+}
 impl Tema {
     pub fn color(&mut self, k: &str) -> &mut String {
         match k {
@@ -181,7 +200,15 @@ impl Aspecto {
         let de = |t: &mut Tema, k: &str| rgb(t.color(k)).unwrap_or_default();
         let (a, a2, f, f2) = (de(&mut t, "acento"), de(&mut t, "acento2"), de(&mut t, "fondo"), de(&mut t, "fondo2"));
         let (marca2, sup, vent) = (mezcla(a, a2, 0.72), mezcla(f2, f, 0.62), mezcla(f2, a, 0.94));
+        let cielo = foto.as_ref().map(|f| {
+            let n = (f.width() * f.height().min(24)) as usize;
+            let s = f.as_slice()[..n].iter().fold([0u64; 3], |s, p| [s[0] + p.r as u64, s[1] + p.g as u64, s[2] + p.b as u64]);
+            s.map(|x| (x / n.max(1) as u64) as u8)
+        });
+        let barra = rgb(&cielo.map_or_else(|| mezcla(f, a, 0.94), |c| mezcla(f, c, oscuro))).unwrap_or(f);
+        *BARRA.lock().unwrap() = Some((barra, rgb(t.color("texto")).unwrap_or_default()));
         let _ = v.upgrade_in_event_loop(move |v| {
+            pintar_barra(&v);
             let pinta = |t: &str| rgb(t).map_or(Color::default(), |c| Color::from_rgb_u8(c[0], c[1], c[2]));
             let mut c = |k: &str| rgb(t.color(k)).map_or(Color::default(), |c| Color::from_rgb_u8(c[0], c[1], c[2]));
             let g = v.global::<T>();

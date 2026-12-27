@@ -170,6 +170,11 @@ impl Api {
         Ok(serde_json::from_str(&t).unwrap_or(Value::Null))
     }
 
+    pub async fn funcion(&self, nombre: &str, datos: Value) -> Res<Value> {
+        let r = self.http.post(format!("{}/functions/v1/{nombre}", url())).header("apikey", &self.clave).json(&datos).bearer_auth(self.token().await?).send().await?;
+        Ok(serde_json::from_slice(&recibir(r, 3 << 20).await?).unwrap_or(Value::Null))
+    }
+
     pub async fn subir(&self, cubo: &str, ruta: &str, tipo: &str, datos: Vec<u8>) -> Res<()> {
         let r = self
             .http

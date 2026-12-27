@@ -3,7 +3,7 @@
 const PERMISOS = {p_server:"Gestionar servidor",p_channels:"Gestionar canales",p_roles:"Gestionar roles",p_messages:"Borrar y fijar mensajes",p_kick:"Expulsar",p_ban:"Banear"};
 
 function Servidores(app){
-const {db,ok,dialogo,pedir,avisar,confirmar:preguntar,avatar,nombre,perfiles,cargarPerfiles,publica}=app;
+const {db,ok,ventana,dialogo,pedir,avisar,confirmar:preguntar,avatar,nombre,perfiles,cargarPerfiles,publica}=app;
 let abierto=null; // datos del servidor del canal abierto
 const plegadas=new Set(guardado.leer("plegadas",[]));
 const recientes=new Map(); // servidor -> {en,p}: evita pedir lo mismo varias veces seguidas
@@ -30,7 +30,10 @@ async function cargar(id){
 }
 const campo=(t,n)=>el("label",{},t,n);
 const entrada=(value,max)=>el("input",{value,maxLength:max});
-const casilla=(t,marcada,fn)=>el("label",{className:"linea"},el("input",{type:"checkbox",checked:marcada,onchange:e=>fn(e.target.checked,e.target)}),t);
+const casilla=(t,marcada,fn,detalle="")=>interruptor(t,detalle,marcada,e=>fn(e.target.checked,e.target));
+const secciones=d=>[["General","ajustes","Nombre, icono e invitaciones"],...(d.puede("channels")?[["Canales","almohadilla","Pulsa en uno para cambiarlo"]]:[]),...(d.puede("roles")?[["Roles","escudo","Quién puede hacer qué"]]:[]),["Miembros","amigos","La gente del servidor"],
+  ...(d.puede("server")?[["Bots","bot","Haz los tuyos, sin saber programar"]]:[]),...(d.puede("ban")?[["Baneados","prohibido","Quién no puede volver a entrar"]]:[])].map(x=>[...x,()=>ajustes(d.s.id,x[0])]);
+const dentro=(d,seccion,titulo,...nodos)=>ventana(d.s.name,secciones(d),seccion,nodos,{dentro:titulo});
 const confirmar=(texto,fn)=>preguntar("¿Seguro?",texto,"Sí, continuar",fn);
 
 /* ---------- lista de canales ---------- */
@@ -143,23 +146,16 @@ async function fijados(){
 /* ---------- ajustes ---------- */
 async function ajustes(id,pestana="General"){
   const d=await cargar(id), ir=p=>ajustes(id,p||pestana), listo=()=>{ app.refrescar(); ir(); };
-  const pestanas=["General"];
-  if(d.puede("channels")) pestanas.push("Canales");
-  if(d.puede("roles")) pestanas.push("Roles");
-  pestanas.push("Miembros");
-  if(d.puede("server")) pestanas.push("Bots");
-  if(d.puede("ban")) pestanas.push("Baneados");
-  const nodos=[el("div",{className:"pestanas"},...pestanas.map(p=>boton(p,()=>ir(p),p===pestana?"":"sec")))];
+  const nodos=[];
 
   if(pestana==="General"){
-    nodos.push(boton("Invitar con un enlace",()=>app.invitar(d.s)));
     if(d.puede("server")){
       const n=entrada(d.s.name,40), desc=entrada(d.s.description,200), aTodos=el("input",{type:"checkbox",checked:d.s.everyone_open!==false}), cara=el("span",{className:"ava cambiable",title:"Cambiar icono",textContent:d.s.name.slice(0,2).toUpperCase()}); let foto=null;
       if(d.s.icon_path){ cara.style.backgroundImage=`url("${publica(d.s.icon_path)}")`; cara.textContent=""; }
       const cambiar=async()=>{ const f=await app.elegirFoto("servidor"); if(f){ foto=f; cara.textContent=""; cara.style.backgroundImage=`url("${URL.createObjectURL(f)}")`; } }; cara.onclick=cambiar;
-      nodos.push(boton("Anular el enlace permanente",async()=>{ ok(await db.rpc("new_invite",{s:id})); listo(); }),
-        campo("Nombre",n),campo("Descripción",desc),el("label",{className:"linea"},aTodos,"Cualquier miembro puede mencionar a @todos"),el("div",{className:"fila"},cara,boton("Cambiar icono",cambiar)),
-        boton("Guardar",async()=>{
+      nodos.push(el("div",{className:"fila icono-servidor"},cara,boton("Cambiar icono",cambiar)),campo("Nombre",n),campo("Descripción",desc),
+        subtitulo("Permisos de todos"),el("label",{className:"linea"},aTodos,el("span",{},"Cualquier miembro puede mencionar a @todos",el("small",{textContent:"Avisa a todo el canal a la vez."}))),
+        boton("Guardar cambios",async()=>{
           try{
             const c={name:n.value.trim()||d.s.name,description:desc.value,everyone_open:aTodos.checked};
             const ruta=await app.subirImagen(foto,"servidor"); if(ruta) c.icon_path=ruta;
@@ -168,30 +164,35 @@ async function ajustes(id,pestana="General"){
         },""));
     } else nodos.push(el("p",{textContent:d.s.description}));
     const dueno=d.s.owner===d.yo;
-    nodos.push(boton(dueno?"Borrar servidor":"Salir del servidor",()=>confirmar(dueno?"Se borrarán todos sus canales y mensajes.":"Saldrás de este servidor.",async()=>{
+    nodos.push(subtitulo("Invitaciones"),renglon(icono("invitar"),"Invitar con un enlace","Crea uno y pásaselo a quien quieras",()=>app.invitar(d.s)));
+    if(d.puede("server")) nodos.push(renglon(icono("candado"),"Anular el enlace permanente","El que ya hayas compartido dejará de valer",async()=>{ ok(await db.rpc("new_invite",{s:id})); avisar("El enlace permanente anterior ya no sirve"); listo(); }));
+    nodos.push(subtitulo("Zona peligrosa"),boton(dueno?"Borrar servidor":"Salir del servidor",()=>confirmar(dueno?"Se borrarán todos sus canales y mensajes.":"Saldrás de este servidor.",async()=>{
       ok(dueno ? await db.from("servers").delete().eq("id",id) : await db.from("members").delete().eq("server_id",id).eq("user_id",d.yo));
       $("#dlg").close(); app.irAAmigos();
     })));
   }
   if(pestana==="Canales"){
-    nodos.push(boton("+ Canal",async()=>{ await nuevoCanal(d); ir(); },""),boton("+ Categoría",async()=>{ await nuevaCategoria(d); ir(); }));
-    for(const k of d.cats) nodos.push(el("div",{className:"fila"},boton("▾ "+k.name,()=>editarCategoria(d,k)),
-      boton("↑",async()=>{
-        const orden=[...d.cats], i=orden.indexOf(k); if(!i) return;
-        [orden[i-1],orden[i]]=[orden[i],orden[i-1]];
+    nodos.push(el("div",{className:"fila"},boton("+ Canal",async()=>{ await nuevoCanal(d); ir(); },""),boton("+ Categoría",async()=>{ await nuevaCategoria(d); ir(); })));
+    const suyos=k=>d.canales.filter(c=>(d.cats.some(x=>x.id===c.category_id)?c.category_id:null)===k).map(c=>renglon(icono(esVoz(c)?"altavoz":"almohadilla"),sinVoz(c.name),[c.private&&"Privado",c.readonly&&"Solo lectura"].filter(Boolean).join(" · "),()=>editarCanal(d,c)));
+    nodos.push(...suyos(null));
+    for(const [i,k] of d.cats.entries()){
+      const subir=botonIcono("arriba","Subir la categoría",async()=>{
+        const orden=[...d.cats]; [orden[i-1],orden[i]]=[orden[i],orden[i-1]];
         for(const [n,x] of orden.entries()) ok(await db.from("categories").update({position:n}).eq("id",x.id));
         listo();
-      })));
-    for(const c of d.canales) nodos.push(boton(esVoz(c)?c.name:"# "+c.name,()=>editarCanal(d,c)));
+      });
+      const f=renglon(icono("plegar"),k.name,"",()=>editarCategoria(d,k),...(i?[subir]:[])); f.classList.add("grupo"); nodos.push(f,...suyos(k.id));
+    }
   }
   if(pestana==="Roles"){
     nodos.push(boton("+ Rol",async()=>{
       const n=await pedir("Nombre del rol","",30); if(!n) return ir();
       ok(await db.from("roles").insert({server_id:id,name:n})); listo();
     },""));
-    for(const r of d.roles){ const b=boton(`● ${r.name} (rango ${r.position})`,()=>editarRol(d,r)); b.style.color=r.color; b.disabled=r.position>=d.rango(d.yo); nodos.push(b); }
+    nodos.push(el("small",{textContent:"El de arriba manda más. Solo puedes tocar los que están por debajo del tuyo."}));
+    for(const r of d.roles){ const p=el("i",{className:"punto"}), n=d.mr.filter(x=>x.role_id===r.id).length; p.style.background=r.color; nodos.push(renglon(p,r.name,`${n===1?"1 persona":n+" personas"} · posición ${r.position}`,r.position<d.rango(d.yo)&&(()=>editarRol(d,r)))); }
   }
-  if(pestana==="Miembros") nodos.push(...d.miembros.map(m=>fichaMiembro(d,m.user_id)));
+  if(pestana==="Miembros") nodos.push(el("small",{textContent:`${d.miembros.length} personas. Pulsa en una para ver su ficha, darle roles o moderarla.`}),...d.miembros.map(m=>renglon(avatar(perfiles.get(m.user_id),true),nombre(perfiles.get(m.user_id))+(d.s.owner===m.user_id?" 👑":""),d.rolesDe(m.user_id).map(x=>x.name).join(", "),()=>miembro(id,m.user_id))));
   if(pestana==="Bots"){
     const r=await db.from("bots").select("id").eq("server_id",id).order("created_at");
     if(r.error) nodos.push(el("p",{textContent:"Los bots aún no están activados en esta Respawn."}));
@@ -199,29 +200,29 @@ async function ajustes(id,pestana="General"){
       await cargarPerfiles(r.data.map(b=>b.id),true);
       nodos.push(el("p",{textContent:"Crea tus propios bots: con órdenes, con IA y con la personalidad que quieras, o prográmalos tú con su token."}),
         boton("+ Bot",async()=>{ const n=await pedir("Nombre de usuario del bot","",20); if(!n) return ir(); try{ const b=ok(await db.rpc("create_bot",{s:id,username:n})); recientes.delete(id); app.refrescar(); editarBot(d,b); }catch(x){ avisar(x.message); ir(); } },""),
-        ...r.data.map(b=>boton(nombre(perfiles.get(b.id)),()=>editarBot(d,b.id))));
+        ...r.data.map(b=>renglon(avatar(perfiles.get(b.id)),nombre(perfiles.get(b.id)),"Bot",()=>editarBot(d,b.id))));
     }
   }
   if(pestana==="Baneados"){
     const b=ok(await db.from("bans").select().eq("server_id",id));
     await cargarPerfiles(b.map(x=>x.user_id));
-    nodos.push(...(b.length?b.map(x=>boton("Quitar ban a "+nombre(perfiles.get(x.user_id)),async()=>{
+    nodos.push(...(b.length?b.map(x=>renglon(avatar(perfiles.get(x.user_id)),nombre(perfiles.get(x.user_id)),"Pulsa para quitarle el ban",async()=>{
       ok(await db.from("bans").delete().eq("server_id",id).eq("user_id",x.user_id)); ir(); })):[el("p",{textContent:"Nadie está baneado."})]));
   }
-  dialogo("Ajustes de "+d.s.name,...nodos);
+  ventana(d.s.name,secciones(d),pestana,nodos);
 }
 async function editarBot(d,id){
   const b=ok(await db.from("bots").select("ai,persona,commands").eq("id",id).single()); await cargarPerfiles([id],true); const p=perfiles.get(id), volver=()=>ajustes(d.s.id,"Bots");
   const n=entrada(nombre(p),32), area=(value,max,placeholder)=>el("textarea",{value,maxLength:max,placeholder,rows:4});
   const ord=area(b.commands,6000,"!hola = ¡Hola, {usuario}!"), per=area(b.persona,1500,"Eres simpático y sabes de música…"), ia=el("input",{type:"checkbox",checked:b.ai});
-  dialogo("Bot @"+p.username,campo("Nombre visible",n),campo("Órdenes, una por línea",ord),el("label",{className:"linea"},ia,"Contestar con IA cuando mencionen a @"+p.username),campo("Personalidad",per),
+  dentro(d,"Bots","Bot @"+p.username,campo("Nombre visible",n),campo("Órdenes, una por línea",ord),el("label",{className:"linea"},ia,el("span",{},"Contestar con IA",el("small",{textContent:"Cuando mencionen a @"+p.username}))),campo("Personalidad",per),
     boton("Guardar",async()=>{ try{ ok(await db.rpc("edit_bot",{b:id,name:n.value,ai:ia.checked,persona:per.value,commands:ord.value})); await cargarPerfiles([id],true); app.refrescar(); volver(); }catch(x){ avisar(x.message); } },""),
     boton("Crear un token nuevo para programarlo",()=>preguntar("Token nuevo","El anterior dejará de valer.","Crear",async()=>{ const t=ok(await db.rpc("bot_token",{b:id})), i=el("input",{value:t,readOnly:true}); dialogo("Token de @"+p.username,i,el("small",{textContent:"Guárdalo ahora: no se vuelve a mostrar. Quien lo tenga puede escribir como tu bot."}),boton("Copiar",async()=>{ try{ await navigator.clipboard.writeText(t); avisar("Token copiado"); }catch{ i.select(); } },"")); })),
     boton("Borrar bot",()=>confirmar("Se borrará el bot y sus mensajes.",async()=>{ ok(await db.rpc("delete_bot",{b:id})); recientes.delete(d.s.id); app.refrescar(); volver(); })));
 }
 function editarCategoria(d,k){
   const n=entrada(k.name,30), volver=()=>{ app.refrescar(); ajustes(d.s.id,"Canales"); };
-  dialogo("Categoría",campo("Nombre",n),
+  dentro(d,"Canales","Categoría",campo("Nombre",n),
     boton("Guardar",async()=>{ ok(await db.from("categories").update({name:n.value.trim()||k.name}).eq("id",k.id)); volver(); },""),
     boton("Borrar categoría",()=>confirmar("Sus canales no se borran.",async()=>{ ok(await db.from("categories").delete().eq("id",k.id)); volver(); })));
 }
@@ -231,10 +232,9 @@ function editarCanal(d,c){
   let privado=c.private, lectura=c.readonly;
   const elegidos=new Set(d.cr.filter(x=>x.channel_id===c.id).map(x=>x.role_id));
   const volver=()=>{ app.refrescar(); ajustes(d.s.id,"Canales"); };
-  dialogo("Canal",campo("Nombre",n),campo("Tema del canal",t),campo("Categoría",cat),campo("Orden (menor va antes)",pos),
-    casilla("📢 Solo lectura (escriben los moderadores)",lectura,v=>lectura=v),
-    casilla("🔒 Privado",privado,v=>privado=v),
-    el("small",{textContent:"Roles que pueden ver el canal privado:"}),
+  dentro(d,"Canales","Canal",campo("Nombre",n),campo("Tema del canal",t),campo("Categoría",cat),campo("Orden (menor va antes)",pos),
+    subtitulo("Quién puede entrar y escribir"),casilla("Solo lectura",lectura,v=>lectura=v,"Solo escriben los moderadores."),
+    casilla("Canal privado",privado,v=>privado=v,"Solo lo ven los roles que marques aquí debajo."),
     ...d.roles.map(r=>casilla(r.name,elegidos.has(r.id),v=>v?elegidos.add(r.id):elegidos.delete(r.id))),
     boton("Guardar",async()=>{
       ok(await db.from("channels").update({name:n.value.trim()||c.name,topic:t.value,category_id:cat.value||null,position:Math.min(999,Math.max(0,+pos.value||0)),private:privado,readonly:lectura}).eq("id",c.id));
@@ -249,7 +249,7 @@ function editarRol(d,r){
   const n=entrada(r.name,30), color=el("input",{type:"color",value:r.color});
   const rango=el("input",{type:"number",value:r.position,min:1,max:999});
   const c={}, volver=()=>{ app.refrescar(); ajustes(d.s.id,"Roles"); };
-  dialogo("Rol",campo("Nombre",n),campo("Color",color),campo("Rango (mayor manda más)",rango),
+  dentro(d,"Roles","Rol",campo("Nombre",n),campo("Color",color),campo("Rango (mayor manda más)",rango),subtitulo("Permisos"),
     ...Object.entries(PERMISOS).map(([k,t])=>{ c[k]=r[k]; const x=casilla(t,r[k],v=>c[k]=v); x.querySelector("input").disabled=!d.puede(k.slice(2)); return x; }),
     boton("Guardar",async()=>{
       ok(await db.from("roles").update({...c,name:n.value.trim()||r.name,color:color.value,position:Math.min(999,Math.max(1,Math.round(+rango.value)||1))}).eq("id",r.id));

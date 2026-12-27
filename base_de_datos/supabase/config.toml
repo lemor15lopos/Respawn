@@ -1,0 +1,4 @@
+project_id = "respawn"
+
+[functions.vista]
+verify_jwt = false

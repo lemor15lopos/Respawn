@@ -55,7 +55,7 @@ impl Mesa {
         self.pistas.lock().unwrap().retain(|k, _| k.split('/').next() != Some(ses));
     }
     pub fn volumen(&self, ses: &str, v: f32) {
-        self.volumen.lock().unwrap().insert(ses.into(), v.clamp(0.0, 2.0));
+        self.volumen.lock().unwrap().insert(ses.into(), v.clamp(0.0, 4.0));
     }
     /// Nivel propio (clave vacía) y de cada sesión.
     pub fn niveles(&self) -> HashMap<String, f32> {
@@ -82,8 +82,14 @@ impl Mesa {
             }
         }
         let calla = self.sordo.load(Relaxed);
-        sale.iter_mut().for_each(|s| *s = if calla { 0.0 } else { s.clamp(-1.0, 1.0) });
+        sale.iter_mut().for_each(|s| *s = if calla { 0.0 } else { limitar(*s) });
     }
+}
+
+/// Redondea los picos en vez de cortarlos: al 400 % la voz no chirría.
+fn limitar(s: f32) -> f32 {
+    let a = s.abs();
+    if a <= 0.8 { s } else { s.signum() * (0.8 + 0.2 * ((a - 0.8) / 0.2).tanh()) }
 }
 
 struct Cambio {
@@ -409,7 +415,11 @@ mod pruebas {
         m.volumen("b", 0.5);
         m.mezclar(&mut b);
         assert!((b[0] - 0.5).abs() < 1e-6);
+        m.volumen("b", 4.0);
+        m.meter("b/0", &[0.1; LLENO]);
         m.quitar("a");
+        m.mezclar(&mut b);
+        assert!(b.iter().all(|x| *x > 0.39 && *x <= 1.0));
         m.sordo.store(true, Relaxed);
         m.mezclar(&mut b);
         assert_eq!(b[0], 0.0);

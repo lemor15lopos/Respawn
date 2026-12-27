@@ -44,6 +44,7 @@ pub enum Accion {
     QuitarAdjunto(usize),
     Ampliada(String, Option<Foto>),
     Foto(String, Option<Foto>),
+    Vista(String, Option<archivos::Vista>),
     Enviado(Res<Vec<Mensaje>>, String, Vec<PathBuf>, String),
     Aviso(String),
     Llamada(String),
@@ -90,6 +91,7 @@ pub struct App {
     primer_nuevo: Option<i64>,
     pub fotos: HashMap<String, Option<Foto>>,
     pub pidiendo: HashSet<String>,
+    vistas: HashMap<String, Option<archivos::Vista>>,
     pub hablan: HashMap<String, String>,
     pub llamada: Option<EnLlamada>,
     grabadora: Option<voz::notas::Grabadora>,
@@ -97,6 +99,7 @@ pub struct App {
     en_pausa: Option<(i64, f32)>,
     aparatos: (Vec<(String, String)>, Vec<(String, String)>),
     probando: bool,
+    seccion: std::sync::Mutex<&'static str>,
     aspecto: Aspecto,
     pub entrante: Option<Entrante>,
     pub voz: UnboundedSender<voz::Aviso>,
@@ -170,6 +173,17 @@ fn barra(id: &str, t: &str, min: u32, max: u32, v: u32) -> C {
 fn viva(b: C) -> C {
     C(b.0, b.1, b.2, b.3, true, vec!["tema-guardar".into()], b.6)
 }
+fn con(mut x: C, detalle: &str) -> C {
+    x.3 = detalle.into();
+    x
+}
+fn fila(id: impl Into<String>, t: impl Into<String>, detalle: &str, o: &[&str]) -> C {
+    C("fila".into(), id.into(), t.into(), detalle.into(), false, o.iter().map(|x| x.to_string()).collect(), 0)
+}
+fn par(l: &[(&str, &str)]) -> C {
+    C("par".into(), "".into(), "".into(), "flojo".into(), false, l.iter().flat_map(|x| [x.0.to_string(), x.1.to_string()]).collect(), 0)
+}
+const MIOS: [&str; 4] = ["Mi perfil", "Apariencia", "Voz y micrófono", "Sonidos y avisos"];
 fn casilla(id: impl Into<String>, t: impl Into<String>, v: bool) -> C {
     C("casilla".into(), id.into(), t.into(), String::new(), v, vec![], 0)
 }
@@ -183,7 +197,7 @@ impl App {
             api, bus, vivo, yo: Perfil::default(), guardado: Guardado::default(), servidores: vec![], canales: HashMap::new(), amistades: vec![],
             perfiles: HashMap::new(), bloqueados: HashSet::new(), linea: HashMap::new(), detalle: None, canal: None, mensajes: vec![],
             reacciones: vec![], escribiendo: HashMap::new(), avisado: None, respuesta: None, hay_mas: false, atento: true, aviso_hasta: None,
-            invitacion: None, refrescar: None, adjuntos: vec![], recorte: None, borradores: HashMap::new(), destapados: HashSet::new(), primer_nuevo: None, fotos: HashMap::new(), pidiendo: HashSet::new(), hablan: HashMap::new(), llamada: None, grabadora: None, sonando: None, en_pausa: None, aparatos: Default::default(), probando: false, aspecto: Aspecto::cargar(), entrante: None, voz, sonidos: Sonidos::default(),
+            invitacion: None, refrescar: None, adjuntos: vec![], recorte: None, borradores: HashMap::new(), destapados: HashSet::new(), vistas: HashMap::new(), primer_nuevo: None, fotos: HashMap::new(), pidiendo: HashSet::new(), hablan: HashMap::new(), llamada: None, grabadora: None, sonando: None, en_pausa: None, aparatos: Default::default(), seccion: Default::default(), probando: false, aspecto: Aspecto::cargar(), entrante: None, voz, sonidos: Sonidos::default(),
         }
     }
     pub fn ui(&self, f: impl FnOnce(&Datos) + Send + 'static) {
@@ -416,6 +430,26 @@ impl App {
                         poner(&d, con);
                     }
                 });
+            });
+        }
+    }
+    fn enlace(&self, m: &Mensaje) -> Option<String> {
+        if self.bloqueados.contains(&m.user_id) && !self.destapados.contains(&m.id) {
+            return None;
+        }
+        enlace_de(partir(&m.content).1)
+    }
+    fn pedir_vistas(&mut self) {
+        let hay: HashSet<String> = self.mensajes.iter().rev().filter_map(|m| self.enlace(m)).take(25).collect();
+        self.vistas.retain(|k, _| hay.contains(k));
+        for u in hay {
+            if self.vistas.contains_key(&u) || !self.pidiendo.insert(u.clone()) {
+                continue;
+            }
+            let (api, bus) = (self.api.clone(), self.bus.clone());
+            tokio::spawn(async move {
+                let v = archivos::vista(&api, &u).await;
+                bus.enviar(Accion::Vista(u, v));
             });
         }
     }
@@ -660,6 +694,7 @@ impl App {
     }
     pub fn pintar_chat(&mut self) {
         self.pedir_fotos();
+        self.pedir_vistas();
         let c = self.canal.as_ref().and_then(|c| self.canales.get(c));
         let (id, titulo, tema, icono) = c.map_or(Default::default(), |c| (c.id.clone(), self.titulo(c), c.topic.clone(), if c.server_id.is_some() { c.icono() } else { "amigos" }));
         let llamable = c.is_some_and(|c| c.server_id.is_some()) || self.puede_escribir().is_ok();
@@ -686,7 +721,11 @@ impl App {
             let crudo: slint::SharedString = if tapado { "" } else { t }.into();
             let mut t = if tapado { "Mensaje de alguien a quien has bloqueado. Pulsa para verlo.".into() } else { t.to_string() };
             let foto = m.file_path.as_ref().and_then(|r| self.fotos.get(r)).cloned().flatten().filter(|_| !tapado);
-            fotos.push(foto);
+            let v_url = self.enlace(m).unwrap_or_default();
+            let vista = self.vistas.get(&v_url).cloned().flatten();
+            let v_url: slint::SharedString = if vista.is_some() { v_url } else { String::new() }.into();
+            let (v_sitio, v_titulo, v_texto): (slint::SharedString, slint::SharedString, slint::SharedString) = vista.as_ref().map_or(Default::default(), |v| (v.sitio.as_str().into(), v.titulo.as_str().into(), v.texto.as_str().into()));
+            fotos.push((foto, vista.and_then(|v| v.foto)));
             let archivo = m.file_name.as_ref().filter(|_| !tapado).map_or(String::new(), |n| format!("{}{n} · {}", if !m.es_nota() { "" } else if self.sonando.is_some_and(|s| s.0 == m.id) { "⏹ " } else { "▶ " }, archivos::tamano(m.file_size.unwrap_or(0))));
             let quien = |u: &str| if m.everyone && es_todos(u) { Some(("todos".into(), u.to_string())) } else { self.perfiles.values().find(|p| p.username == u).map(|p| (p.id.clone(), p.nombre().to_string())) };
             let cola = if m.edited_at.is_some() { " <font color=\"#8b91b3\">\\(editado\\)</font>" } else { "" };
@@ -732,7 +771,7 @@ impl App {
             let nota: bool = m.es_nota() && !tapado;
             let ruta: slint::SharedString = if nota && m.file_size.unwrap_or(0) < 1_500_000 { m.file_path.as_deref().unwrap_or("") } else { "" }.into();
             let bot: bool = self.perfiles.get(&m.user_id).is_some_and(|p| p.is_bot);
-            filas.push(move |foto| crate::Mensaje { archivo, gif, id, autor, letra, color: tono, hora, texto, cita, cita_id, autor_id, mio, corte, tapado, crudo, uso, dia, reacciones: ModelRc::new(VecModel::from(grupos)), botones: ModelRc::new(VecModel::from(botones)), seguido, nombrado, fijado, bot, cara, marco, nota, ruta, foto, rico: ricos, visto, oculto, enorme });
+            filas.push(move |foto, v_foto| crate::Mensaje { v_url, v_sitio, v_titulo, v_texto, v_foto, archivo, gif, id, autor, letra, color: tono, hora, texto, cita, cita_id, autor_id, mio, corte, tapado, crudo, uso, dia, reacciones: ModelRc::new(VecModel::from(grupos)), botones: ModelRc::new(VecModel::from(botones)), seguido, nombrado, fijado, bot, cara, marco, nota, ruta, foto, rico: ricos, visto, oculto, enorme });
             antes = Some((m, f));
         }
         let (puede, pista) = match self.puede_escribir() {
@@ -748,7 +787,7 @@ impl App {
         }.into_iter().filter(|u| *u != self.yo.id).filter_map(|u| Some(Fila { detalle: self.perfiles.get(u)?.username.as_str().into(), ..self.persona(u, 0, false, None) })).chain(todos).collect();
         let resp = self.respuesta.and_then(|r| self.mensajes.iter().find(|m| m.id == r)).map_or(String::new(), |m| format!("Respondes a {}: {}", self.nombre(&m.user_id), resumen(m)));
         self.ui(move |d| {
-            let filas: Vec<crate::Mensaje> = filas.into_iter().zip(fotos).map(|(f, i)| f(i.map(slint::Image::from_rgba8).unwrap_or_default())).collect();
+            let filas: Vec<crate::Mensaje> = filas.into_iter().zip(fotos).map(|(f, i)| f(i.0.map(slint::Image::from_rgba8).unwrap_or_default(), i.1.map(slint::Image::from_rgba8).unwrap_or_default())).collect();
             poner_mensajes(d, filas);
             d.set_principio(principio);
             d.set_modera(modera);
@@ -780,6 +819,7 @@ impl App {
     fn dialogo(&self, titulo: &str, pestanas: Vec<&'static str>, pestana: usize, campos: Vec<C>) {
         let t = titulo.to_string();
         let bus = self.bus.clone();
+        *self.seccion.lock().unwrap() = pestanas.get(pestana).copied().unwrap_or("");
         self.ui(move |d| {
             let campos: Vec<Campo> = campos
                 .into_iter()
@@ -801,6 +841,39 @@ impl App {
             d.set_campos(ModelRc::new(VecModel::from(campos)));
             d.set_dialogo(true);
         });
+    }
+    fn mios(&self, seccion: &str, campos: Vec<C>) {
+        self.dialogo("Tus ajustes", MIOS.to_vec(), MIOS.iter().position(|x| *x == seccion).unwrap_or(0), campos);
+    }
+    fn pestanas(&self) -> Vec<&'static str> {
+        let Some(d) = &self.detalle else { return vec![] };
+        [("", "General"), ("channels", "Canales"), ("roles", "Rangos"), ("", "Miembros"), ("server", "Bot"), ("server", "Bots"), ("server", "Registro"), ("ban", "Baneados")].into_iter().filter(|(p, _)| p.is_empty() || d.puede(p)).map(|x| x.1).collect()
+    }
+    fn dentro_de(&self, seccion: &str, titulo: &str, campos: Vec<C>) {
+        let p = self.pestanas();
+        let i = p.iter().position(|x| *x == seccion).unwrap_or(0);
+        self.dialogo(titulo, p, i, campos);
+    }
+    async fn abrir_seccion(&mut self, s: &str) -> Res<()> {
+        match s {
+            "Mi perfil" => self.mi_perfil(),
+            "Apariencia" => {
+                *self.seccion.lock().unwrap() = MIOS[1];
+                self.personalizar();
+            }
+            "Voz y micrófono" => return self.ajustes_voz().await,
+            "Sonidos y avisos" => self.ajustes_avisos(),
+            _ => {
+                if !self.ajustes_de_red(s).await? {
+                    self.ajustes(s);
+                }
+            }
+        }
+        Ok(())
+    }
+    fn ajustes_avisos(&self) {
+        self.mios("Sonidos y avisos", vec![c("titulo", "", "Sonidos"), lista("estilo", "Estilo", &ESTILOS, &self.guardado.sonido.estilo.as_str()), lista("fuerza", "Volumen", &VOLUMEN, &self.guardado.sonido.volumen),
+            c("titulo", "", "Al encender"), con(casilla("solo", sistema::AL_ARRANCAR, sistema::arranca_solo()), sistema::COMO_CERRAR), c("boton", "avisos-guardar", "Guardar y escuchar")]);
     }
     fn cerrar_dialogo(&self) {
         self.ui(|d| d.set_dialogo(false));
@@ -838,60 +911,57 @@ impl App {
 
     fn ajustes(&self, pestana: &str) {
         let Some(d) = &self.detalle else { return };
-        let mut p = vec!["General"];
-        if d.puede("channels") {
-            p.push("Canales");
-        }
-        if d.puede("roles") {
-            p.push("Rangos");
-        }
-        p.push("Miembros");
-        if d.puede("server") {
-            p.extend(["Bot", "Bots", "Registro"]);
-        }
-        if d.puede("ban") {
-            p.push("Baneados");
-        }
+        let p = self.pestanas();
         let i = p.iter().position(|x| *x == pestana).unwrap_or(0);
         let mut l = vec![];
         match p[i] {
             "Canales" => {
-                l.push(c("boton", "abrir:canal", "Crear canal"));
-                l.push(c("flojo", "abrir:categoria", "Crear categoría"));
-                l.extend(d.categorias.iter().enumerate().map(|(i, k)| {
-                    let mut o = vec![format!("categoria:{}", k.id), format!("Categoría: {}", k.name)];
-                    if i > 0 {
-                        o.extend([format!("categoria-subir:{}", k.id), "Subir".into()]);
-                    }
-                    C("par".into(), "".into(), "".into(), "flojo".into(), false, o, 0)
-                }));
+                l.push(par(&[("nuevo:canal", "Crear canal"), ("nuevo:categoria", "Crear categoría")]));
                 let mut suyos: Vec<&Canal> = self.canales.values().filter(|c| c.server_id.as_ref() == Some(&d.s.id)).collect();
                 suyos.sort_by_key(|c| c.position);
-                l.extend(suyos.iter().map(|x| c("flojo", format!("canal:{}", x.id), format!("{} {}", if x.voz() { VOZ } else { "#" }, x.nombre()))));
+                let de = |k: Option<&String>| suyos.iter().filter(|x| x.category_id.as_ref().filter(|y| d.categorias.iter().any(|z| &z.id == *y)) == k).map(|x| {
+                    let detalle = [x.anuncios().then_some("Anuncios"), x.private.then_some("Privado"), x.readonly.then_some("Solo lectura")].into_iter().flatten().collect::<Vec<_>>().join(" · ");
+                    fila(format!("canal:{}", x.id), x.nombre(), &detalle, &[if x.voz() { "voz" } else if x.anuncios() { "altavoz" } else { "" }])
+                }).collect::<Vec<_>>();
+                l.extend(de(None));
+                for (i, k) in d.categorias.iter().enumerate() {
+                    let subir = if i > 0 { format!("categoria-subir:{}", k.id) } else { String::new() };
+                    l.push(fila(format!("categoria:{}", k.id), &k.name, "Categoría", &["categoria", &subir]));
+                    l.extend(de(Some(&k.id)));
+                }
             }
             "Rangos" => {
                 l.push(c("boton", "rol-nuevo", "Crear rango"));
                 l.push(c("nota", "", "El de arriba manda más. Solo puedes tocar los que están por debajo del tuyo."));
-                l.extend(d.roles.iter().map(|r| if r.position < d.rango(&d.yo) { c("flojo", format!("rol:{}", r.id), format!("{} (rango {})", r.name, r.position)) } else { c("nota", "", format!("🔒 {} (rango {})", r.name, r.position)) }));
+                l.extend(d.roles.iter().map(|r| {
+                    let n = d.de.iter().filter(|x| x.role_id == r.id).count();
+                    let suyo = r.position < d.rango(&d.yo);
+                    fila(if suyo { format!("rol:{}", r.id) } else { String::new() }, &r.name, &format!("{} · posición {}", if n == 1 { "1 persona".into() } else { format!("{n} personas") }, r.position), &["punto", &r.color])
+                }));
             }
-            "Miembros" => l.extend(d.miembros.iter().map(|m| c("flojo", format!("miembro:{}", m.user_id), self.nombre(&m.user_id)))),
+            "Miembros" => {
+                l.push(c("nota", "", format!("{} personas. Pulsa en una para ver su ficha, darle rangos o moderarla.", d.miembros.len())));
+                l.extend(d.miembros.iter().map(|m| self.persona_fila(format!("miembro:{}", m.user_id), &m.user_id, &d.roles_de(&m.user_id).map(|r| r.name.clone()).collect::<Vec<_>>().join(", "))));
+            }
             _ => {
                 l.push(C("cara".into(), if d.puede("server") { "servidor" } else { "" }.into(), siglas(&d.s.name), d.s.icon_path.clone().unwrap_or_default(), false, vec![String::new(), "#7c5cff".into(), "#eef0ff".into(), String::new()], 0));
                 if d.puede("server") {
-                    l.push(c("flojo", "foto-elegir:servidor", "Cambiar el icono"));
-                    if d.s.icon_path.is_some() {
-                        l.push(c("flojo", "foto-quitar:servidor", "Quitar el icono"));
-                    }
+                    l.push(par(if d.s.icon_path.is_some() { &[("foto-elegir:servidor", "Cambiar el icono"), ("foto-quitar:servidor", "Quitar el icono")] } else { &[("foto-elegir:servidor", "Cambiar el icono")] }));
                     l.push(texto("nombre", "Nombre", &d.s.name));
                     l.push(texto("desc", "Descripción", &d.s.description));
-                    l.push(casilla("abierto", "Cualquier miembro puede invitar", d.s.invites_open));
-                    l.push(casilla("todos", "Cualquier miembro puede mencionar a @todos", d.s.everyone_open));
-                    l.push(c("boton", "servidor-guardar", "Guardar"));
-                    l.push(c("flojo", "enlace-anular", "Anular el enlace permanente"));
+                    l.push(c("titulo", "", "Permisos de todos"));
+                    l.push(con(casilla("abierto", "Cualquier miembro puede invitar", d.s.invites_open), "Si lo quitas, solo invitan quienes tengan permiso."));
+                    l.push(con(casilla("todos", "Cualquier miembro puede mencionar a @todos", d.s.everyone_open), "Avisa a todo el canal a la vez."));
+                    l.push(c("boton", "servidor-guardar", "Guardar cambios"));
                 } else if !d.s.description.is_empty() {
                     l.push(c("nota", "", &d.s.description));
                 }
-                l.push(c("flojo", "abrir:invitar", "Invitar a gente"));
+                l.push(c("titulo", "", "Invitaciones"));
+                l.push(fila("abrir:invitar", "Invitar a gente", "Crea un enlace y pásaselo a quien quieras", &["invitar"]));
+                if d.puede("server") {
+                    l.push(fila("enlace-anular", "Anular el enlace permanente", "El que ya hayas compartido dejará de valer", &["candado"]));
+                }
+                l.push(c("titulo", "", "Zona peligrosa"));
                 l.push(if d.s.owner == d.yo { c("peligro", "confirmar:servidor-borrar", "Borrar servidor") } else { c("peligro", "confirmar:servidor-salir", "Salir del servidor") });
             }
         }
@@ -902,7 +972,7 @@ impl App {
         let b = b.into_iter().next().ok_or_else(|| Fallo("Ese bot ya no existe".into()))?;
         self.traer_perfiles([id.to_string()]).await?;
         let p = self.perfiles.get(id).cloned().unwrap_or_default();
-        self.dialogo(&format!("Bot @{}", p.username), vec![], 0, vec![
+        self.dentro_de("Bots", &format!("Bot @{}", p.username), vec![
             texto("nombre", "Nombre visible", p.nombre()),
             area("ordenes", "Órdenes, una por línea: !hola = ¡Hola, {usuario}!", b["commands"].as_str().unwrap_or("")),
             casilla("ia", &format!("Contestar con IA cuando mencionen a @{}", p.username), b["ai"] == true),
@@ -921,11 +991,10 @@ impl App {
             "Bot" if d.puede("server") => {
                 let b: Vec<Value> = self.api.leer("bot_settings", &[("server_id", &f)]).await?;
                 let b = b.into_iter().next().unwrap_or_default();
-                l.push(c("nota", "", "El bot borra insultos, spam y estafas, y contesta a quien le mencione con @RespawnIA. A los 2 avisos silencia 10 minutos, a los 3 una hora y a los 4 banea."));
-                l.push(casilla("moderar", "Moderar los mensajes", b["moderate"].as_bool().unwrap_or(false)));
-                l.push(casilla("responder", "Responder dudas", b["answer"].as_bool().unwrap_or(false)));
-                l.push(casilla("niveles", "Niveles: dar experiencia por hablar", b["levels"].as_bool().unwrap_or(false)));
-                l.push(casilla("bienvenida", "Dar la bienvenida en el canal que se llame «bienvenida»", b["welcome"].as_bool().unwrap_or(false)));
+                l.push(con(casilla("moderar", "Moderar los mensajes", b["moderate"].as_bool().unwrap_or(false)), "Borra insultos, spam y estafas. A los 2 avisos silencia 10 minutos, a los 3 una hora y a los 4 banea."));
+                l.push(con(casilla("responder", "Responder dudas", b["answer"].as_bool().unwrap_or(false)), "Contesta con IA a quien escriba @RespawnIA."));
+                l.push(con(casilla("niveles", "Niveles", b["levels"].as_bool().unwrap_or(false)), "Da experiencia por hablar."));
+                l.push(con(casilla("bienvenida", "Dar la bienvenida", b["welcome"].as_bool().unwrap_or(false)), "Saluda a quien entre, en el canal que se llame «bienvenida»."));
                 l.push(c("nota", "", "Escribe / en cualquier canal para ver todos sus comandos."));
                 l.push(C("area".into(), "normas".into(), "Normas del servidor (el bot las usa para responder)".into(), b["rules"].as_str().unwrap_or("").into(), false, vec![], 0));
                 l.push(c("boton", "bot-guardar", "Guardar"));
@@ -935,8 +1004,9 @@ impl App {
                 let ids: Vec<String> = b.iter().filter_map(|x| x["id"].as_str().map(Into::into)).collect();
                 self.traer_perfiles(ids.clone()).await?;
                 l.push(c("nota", "", "Crea tus propios bots: con órdenes, con IA y con la personalidad que quieras, o prográmalos tú con su token."));
-                l.extend(ids.iter().map(|b| c("flojo", format!("bot:{b}"), self.nombre(b))));
-                l.push(texto("usuario", "Nombre de usuario del bot nuevo", ""));
+                l.extend(ids.iter().map(|b| self.persona_fila(format!("bot:{b}"), b, "Bot")));
+                l.push(c("titulo", "", "Crear un bot"));
+                l.push(texto("usuario", "Su nombre de usuario", ""));
                 l.push(c("boton", "bot-crear", "Crear bot"));
             }
             "Registro" if d.puede("server") => {
@@ -945,8 +1015,8 @@ impl App {
                 self.traer_perfiles(ids).await?;
                 for x in &r {
                     let quien = x["actor"].as_str().map_or("RespawnIA".into(), |a| self.nombre(a));
-                    let t = format!("{} · {quien}: {} {}", fecha(x["at"].as_str().unwrap_or("")).format("%d/%m %H:%M"), x["action"].as_str().unwrap_or(""), x["target"].as_str().unwrap_or(""));
-                    l.push(c("nota", "", t));
+                    let t = format!("{quien}: {} {}", x["action"].as_str().unwrap_or(""), x["target"].as_str().unwrap_or(""));
+                    l.push(fila("", t, &fecha(x["at"].as_str().unwrap_or("")).format("%d/%m %H:%M").to_string(), &["registro"]));
                 }
                 if r.is_empty() {
                     l.push(c("nota", "", "Todavía no hay nada."));
@@ -956,7 +1026,7 @@ impl App {
                 let b: Vec<Value> = self.api.leer("bans", &[("server_id", &f)]).await?;
                 let ids: Vec<String> = b.iter().filter_map(|x| x["user_id"].as_str().map(Into::into)).collect();
                 self.traer_perfiles(ids.clone()).await?;
-                l.extend(ids.iter().map(|u| c("flojo", format!("desbanear:{u}"), format!("Quitar el ban a {}", self.nombre(u)))));
+                l.extend(ids.iter().map(|u| self.persona_fila(format!("desbanear:{u}"), u, "Pulsa para quitarle el ban")));
                 if ids.is_empty() {
                     l.push(c("nota", "", "Nadie está baneado."));
                 }
@@ -964,12 +1034,7 @@ impl App {
             _ => return Ok(false),
         }
         let Some(d) = &self.detalle else { return Ok(true) };
-        let mut p = vec!["General"];
-        for (permiso, n) in [("channels", "Canales"), ("roles", "Rangos"), ("", "Miembros"), ("server", "Bot"), ("server", "Bots"), ("server", "Registro"), ("ban", "Baneados")] {
-            if permiso.is_empty() || d.puede(permiso) {
-                p.push(n);
-            }
-        }
+        let p = self.pestanas();
         let i = p.iter().position(|x| *x == pestana).unwrap_or(0);
         self.dialogo(&format!("Ajustes de {}", d.s.name), p, i, l);
         Ok(true)
@@ -980,11 +1045,11 @@ impl App {
         cats.extend(d.categorias.iter().map(|k| (Some(k.id.clone()), k.name.as_str())));
         let mut l = vec![texto("nombre", "Nombre", x.nombre()), lista("tipo", "Tipo de canal", &TIPOS, &if x.voz() { "voz" } else if x.anuncios() { "anuncios" } else { "texto" }),
             texto("tema", "Tema", &x.topic), lista("cat", "Categoría", &cats, &x.category_id), texto("orden", "Orden (el menor va antes)", &x.position.to_string()),
-            lista("lento", "Modo lento", &LENTO, &x.slowmode), casilla("lectura", "Solo lectura", x.readonly), casilla("privado", "Privado: solo lo ven los rangos marcados", x.private)];
+            lista("lento", "Modo lento", &LENTO, &x.slowmode), c("titulo", "", "Quién puede entrar y escribir"), con(casilla("lectura", "Solo lectura", x.readonly), "Solo escriben los moderadores."), con(casilla("privado", "Canal privado", x.private), "Solo lo ven los rangos que marques aquí debajo.")];
         l.extend(d.roles.iter().map(|r| casilla(format!("r:{}", r.id), &r.name, d.permitidos.iter().any(|p| p.channel_id == x.id && p.role_id == r.id))));
         l.push(c("boton", format!("canal-guardar:{id}"), "Guardar"));
         l.push(c("peligro", format!("confirmar:canal-borrar:{id}"), "Borrar canal"));
-        self.dialogo("Canal", vec![], 0, l);
+        self.dentro_de("Canales", "Canal", l);
     }
     fn editar_rol(&self, id: &str) {
         let Some(d) = &self.detalle else { return };
@@ -993,7 +1058,7 @@ impl App {
         l.extend(PERMISOS.iter().filter(|p| d.puede(p.0)).map(|p| casilla(format!("p_{}", p.0), p.1, r.tiene(p.0))));
         l.push(c("boton", format!("rol-guardar:{id}"), "Guardar"));
         l.push(c("peligro", format!("confirmar:rol-borrar:{id}"), "Borrar rango"));
-        self.dialogo("Rango", vec![], 0, l);
+        self.dentro_de("Rangos", "Rango", l);
     }
     fn retrato(&self, p: &Perfil, id: &str) -> C {
         C("cara".into(), id.into(), letra(p.nombre()), p.cara().into(), false, vec![p.portada().into(), p.banner_color.clone(), p.color.clone(), p.frame.clone(), if id.is_empty() { self.linea.get(&p.id).map_or("no", |e| e).into() } else { String::new() }], 0)
@@ -1006,19 +1071,20 @@ impl App {
         self.ficha(u);
         Ok(())
     }
+    fn persona_fila(&self, id: String, u: &str, detalle: &str) -> C {
+        let p = self.perfiles.get(u).cloned().unwrap_or_default();
+        fila(id, self.nombre(u), detalle, &["cara", p.cara(), &letra(p.nombre()), &p.color])
+    }
     fn mi_perfil(&self) {
         let y = &self.yo;
-        let mut l = vec![self.retrato(y, "yo"), c("boton", "foto-elegir:avatar", "Cambiar foto de perfil"), c("flojo", "foto-elegir:portada", "Cambiar portada")];
-        if y.avatar_path.is_some() {
-            l.push(c("flojo", "foto-quitar:avatar", "Quitar la foto"));
+        let mut l = vec![self.retrato(y, "yo"), par(&[("foto-elegir:avatar", "Cambiar foto"), ("foto-elegir:portada", "Cambiar portada")])];
+        let quitar: Vec<_> = [(y.avatar_path.is_some(), ("foto-quitar:avatar", "Quitar la foto")), (y.banner_path.is_some(), ("foto-quitar:portada", "Quitar la portada"))].into_iter().filter(|x| x.0).map(|x| x.1).collect();
+        if !quitar.is_empty() {
+            l.push(par(&quitar));
         }
-        if y.banner_path.is_some() {
-            l.push(c("flojo", "foto-quitar:portada", "Quitar la portada"));
-        }
-        l.extend([texto("mote", "Nombre visible", &y.display_name), area("bio", "Sobre ti", &y.bio), lista("marco", "Marco de la foto", &MARCOS, &y.frame.as_str()), tinte("color", "Color de tu nombre", &y.color), tinte("portada", "Color de la portada", &y.banner_color),
-            lista("estado", "Estado", &ESTADOS, &y.status.as_str()),
-            c("boton", "yo-guardar", "Guardar"), c("titulo", "", "Más ajustes"), c("flojo", "abrir:voz", "Micrófono y auriculares"), c("flojo", "abrir:avisos", "Sonidos y avisos"), c("flojo", "abrir:tema", "Personalizar colores y fondo"), c("peligro", "salir", "Cerrar sesión")]);
-        self.dialogo("Tus ajustes", vec![], 0, l);
+        l.extend([texto("mote", "Nombre visible", &y.display_name), area("bio", "Sobre ti", &y.bio), lista("estado", "Estado", &ESTADOS, &y.status.as_str()), c("titulo", "", "Estilo"), lista("marco", "Marco de la foto", &MARCOS, &y.frame.as_str()),
+            tinte("color", "Color de tu nombre", &y.color), tinte("portada", "Color de la portada", &y.banner_color), c("boton", "yo-guardar", "Guardar cambios"), c("peligro", "salir", "Cerrar sesión")]);
+        self.mios("Mi perfil", l);
     }
     async fn poner_retrato(&mut self, que: &str, nueva: Option<PathBuf>, encuadre: (f32, f32, f32)) -> Res<()> {
         let servidor = que == "servidor";
@@ -1100,7 +1166,7 @@ impl App {
         let Some(p) = self.perfiles.get(u) else { return };
         let mut l = vec![self.retrato(p, ""), C("ficha".into(), "".into(), p.nombre().into(), format!("@{}", p.username), false, vec![p.bio.clone(), p.color.clone()], 0)];
         if u != self.yo.id && self.llamada.is_some() {
-            let mut b = barra("volumen", "Volumen en las llamadas (%)", 0, 200, self.guardado.volumenes.get(u).copied().unwrap_or(100));
+            let mut b = barra("volumen", "Volumen en las llamadas (%)", 0, 400, self.guardado.volumenes.get(u).copied().unwrap_or(100));
             (b.4, b.5) = (true, vec![format!("volumen:{u}")]);
             l.push(b);
         }
@@ -1159,24 +1225,31 @@ impl App {
         let nada = |_: Vec<Value>| ();
         match orden {
             "ajustes" => {
-                if !self.ajustes_de_red(x).await? {
-                    self.ajustes(x);
-                }
+                return self.abrir_seccion(x).await;
+            }
+            "nuevo" => {
+                let s = *self.seccion.lock().unwrap();
+                Box::pin(self.pulsar(&format!("abrir:{x}"), v)).await?;
+                *self.seccion.lock().unwrap() = s;
                 return Ok(());
             }
             "confirmar" => {
+                let s = *self.seccion.lock().unwrap();
                 self.dialogo("¿Seguro?", vec![], 0, vec![c("nota", "", "Esto no se puede deshacer."), c("peligro", x, "Sí, continuar")]);
+                *self.seccion.lock().unwrap() = s;
                 return Ok(());
             }
             "abrir" => {
                 match x {
-                    "tema" => self.personalizar(),
+                    "tema" => {
+                        *self.seccion.lock().unwrap() = "";
+                        self.personalizar();
+                    }
                     "voz" => return self.ajustes_voz().await,
                     "compartir" => self.dialogo("Compartir pantalla", vec![], 0, vec![lista("calidad", "Calidad", &CALIDADES, &if self.guardado.calidad.is_empty() { "1080p30" } else { self.guardado.calidad.as_str() }),
                         lista("prioridad", "Dar prioridad a", &[(false, "Fluidez (juegos y vídeos)"), (true, "Nitidez (texto y programas)")], &self.guardado.nitidez),
                         c("nota", "", "La imagen nunca supera la resolución de tu monitor. Más calidad gasta más procesador y más subida por cada persona que te vea; si no llega, bajan solos los fotogramas."), c("boton", "compartir", "Compartir mi pantalla")]),
-                    "avisos" => self.dialogo("Sonidos y avisos", vec![], 0, vec![lista("estilo", "Sonidos", &ESTILOS, &self.guardado.sonido.estilo.as_str()), lista("fuerza", "Volumen de los sonidos", &VOLUMEN, &self.guardado.sonido.volumen),
-                        casilla("solo", sistema::AL_ARRANCAR, sistema::arranca_solo()), c("nota", "", sistema::COMO_CERRAR), c("boton", "avisos-guardar", "Guardar")]),
+                    "avisos" => self.ajustes_avisos(),
                     "ir" => self.saltador(),
                     "chat" => {
                         let Some(id) = self.canal.clone() else { return Ok(()) };
@@ -1200,7 +1273,7 @@ impl App {
             "miembro" => return self.ver_ficha(x).await,
             "categoria" => {
                 let n = self.detalle.as_ref().and_then(|d| d.categorias.iter().find(|k| k.id == x)).map(|k| k.name.clone()).unwrap_or_default();
-                self.dialogo("Categoría", vec![], 0, vec![texto("nombre", "Nombre", &n), c("boton", format!("categoria-guardar:{x}"), "Guardar"), c("peligro", format!("confirmar:categoria-borrar:{x}"), "Borrar (sus canales se quedan)")]);
+                self.dentro_de("Canales", "Categoría", vec![texto("nombre", "Nombre", &n), c("boton", format!("categoria-guardar:{x}"), "Guardar"), c("peligro", format!("confirmar:categoria-borrar:{x}"), "Borrar (sus canales se quedan)")]);
                 return Ok(());
             }
             "unirse" => return self.unirse(valor(v, "enlace")).await,
@@ -1409,7 +1482,7 @@ impl App {
                 self.guardado.sonido = Sonido { estilo: elegido(&ESTILOS, v, "estilo").into(), volumen: elegido(&VOLUMEN, v, "fuerza") };
                 self.guardar();
                 self.sonar("mensaje");
-                return Ok(self.cerrar_dialogo());
+                return Ok(self.avisar("Guardado"));
             }
             "voz-guardar" | "voz-probar" => {
                 let (m, a) = self.aparatos.clone();
@@ -1420,7 +1493,6 @@ impl App {
                 self.guardado.usar_voz();
                 self.guardar();
                 if orden == "voz-guardar" {
-                    self.cerrar_dialogo();
                     return Ok(self.avisar("Micrófono y auriculares guardados"));
                 }
                 if self.probando || self.grabadora.is_some() {
@@ -1612,9 +1684,18 @@ impl App {
             }
             _ => return Ok(()),
         }
-        self.cerrar_dialogo();
+        let s = *self.seccion.lock().unwrap();
+        let sigue = !s.is_empty() && matches!(orden, "yo-guardar" | "servidor-guardar" | "bot-guardar" | "bot-cambiar" | "bot-borrar" | "categoria-crear" | "categoria-guardar" | "categoria-borrar" | "canal-crear" | "canal-guardar" | "canal-borrar" | "rol-guardar" | "rol-borrar" | "desbanear");
+        if !sigue {
+            self.cerrar_dialogo();
+        }
         self.amigos().await?;
-        self.recargar().await
+        self.recargar().await?;
+        if sigue {
+            self.abrir_seccion(s).await?;
+            self.avisar("Cambios guardados");
+        }
+        Ok(())
     }
     fn poner_aspecto(&self) {
         self.aspecto.guardar();
@@ -1643,6 +1724,9 @@ impl App {
         l.push(C("colores".into(), "colores".into(), "".into(), "".into(), false, COLORES.iter().flat_map(|(k, n)| [k.to_string(), n.to_string(), t.clone().color(k).clone()]).collect(), 0));
         l.extend([c("titulo", "", "Estilo"), lista("fuente", "Letra", &FUENTES, &t.fuente.as_str()), viva(barra("radio", "Redondez", 0, 24, t.radio as u32)), casilla("compacto", "Mensajes compactos", t.compacto), c("boton", "tema-guardar", "Aplicar"),
             c("titulo", "", "Compartir"), c("flojo", "tema-exportar", "Guardar mi tema en Descargas"), c("flojo", "tema-instalar", "Instalar un .tema"), c("peligro", "confirmar:tema-original", "Volver al original")]);
+        if *self.seccion.lock().unwrap() == MIOS[1] {
+            return self.mios(MIOS[1], l);
+        }
         self.dialogo("Personalizar", vec![], 0, l);
     }
     async fn buscar(&mut self, t: Option<&str>) -> Res<()> {
@@ -1694,10 +1778,9 @@ impl App {
         let sistema = || vec![(String::new(), "El del sistema".to_string())];
         self.aparatos = (sistema().into_iter().chain(m).collect(), sistema().into_iter().chain(a).collect());
         let l = |id: &str, t: &str, l: &[(String, String)], v: &str| C("lista".into(), id.into(), t.into(), String::new(), false, l.iter().map(|x| x.1.clone()).collect(), l.iter().position(|x| x.0 == v).unwrap_or(0) as i32);
-        self.dialogo("Micrófono y auriculares", vec![], 0, vec![l("micro", "Micrófono", &self.aparatos.0, &self.guardado.micro), l("altavoz", "Auriculares o altavoces", &self.aparatos.1, &self.guardado.altavoz),
-            l("limpieza", "Ruido de fondo", &LIMPIEZA.map(|x| (x.0.into(), x.1.into())), &self.guardado.limpieza),
-            c("nota", "", "«Aislamiento de voz» deja pasar solo tu voz: calla la tele y a la gente que hable más lejos que tú. Funciona mejor con el micrófono cerca de la boca."),
-            c("nota", "", "Se cambian al momento, también en mitad de una llamada."), c("flojo", "voz-probar", "Probar: graba 3 segundos y los escuchas"), c("boton", "voz-guardar", "Guardar")]);
+        self.mios("Voz y micrófono", vec![c("titulo", "", "Dispositivos"), l("micro", "Micrófono", &self.aparatos.0, &self.guardado.micro), l("altavoz", "Auriculares o altavoces", &self.aparatos.1, &self.guardado.altavoz),
+            c("titulo", "", "Ruido de fondo"), C("opcion".into(), "limpieza".into(), "Ruido de fondo".into(), "".into(), false, LIMPIEZA.iter().flat_map(|x| [x.1.to_string(), x.2.to_string()]).collect(), LIMPIEZA.iter().position(|x| x.0 == self.guardado.limpieza).unwrap_or(0) as i32),
+            c("nota", "", "Los cambios valen al momento, también en mitad de una llamada."), c("flojo", "voz-probar", "Probar: graba 3 segundos y los escuchas"), c("boton", "voz-guardar", "Guardar cambios")]);
         Ok(())
     }
     async fn ver_invitacion(&mut self, t: &str) -> Res<()> {
@@ -1976,6 +2059,15 @@ impl App {
                 todos.extend(l.into_iter().filter(|p| !self.adjuntos.contains(p)));
                 todos.truncate(10);
                 Ok(self.adjuntar(todos))
+            }
+            Accion::Vista(u, v) => {
+                self.pidiendo.remove(&u);
+                let hay = v.is_some();
+                self.vistas.insert(u, v);
+                if hay {
+                    self.pintar_chat();
+                }
+                Ok(())
             }
             Accion::Foto(r, f) => {
                 self.pidiendo.remove(&r);
@@ -2315,6 +2407,27 @@ impl App {
 }
 
 /// Cambia solo las filas distintas, para no perder lo que se esté editando ni el sitio.
+/// El primer enlace de un mensaje, salvo en código, tapado o entre <>.
+fn enlace_de(t: &str) -> Option<String> {
+    let fuera = |t: &str, m: &str| t.split(m).enumerate().filter(|(i, _)| i % 2 == 0).map(|(_, x)| x).collect::<Vec<_>>().join(" ");
+    let t = fuera(&fuera(&fuera(t, "```"), "`"), "||");
+    let i = ["https://", "http://"].iter().filter_map(|p| t.find(p)).filter(|i| !t[..*i].ends_with('<')).min()?;
+    let l = t[i..].split(|c: char| c.is_whitespace() || "<>\"".contains(c)).next()?.trim_end_matches(|c| ".,;:!?'*_~".contains(c));
+    let l = if l.ends_with(')') && !l.contains('(') { l.trim_end_matches([')', '.', ',']) } else { l };
+    (l.split("//").nth(1).is_some_and(|x| !x.is_empty()) && !l.contains("invitacion=")).then(|| l.into())
+}
+#[cfg(test)]
+#[test]
+fn enlaces() {
+    let e = |t| enlace_de(t).unwrap_or_default();
+    assert_eq!(e("mira https://a.es/x_y."), "https://a.es/x_y");
+    assert_eq!(e("(https://a.es/x) y http://b.es"), "https://a.es/x");
+    assert_eq!(e("https://a.es/x_(y)"), "https://a.es/x_(y)");
+    for t in ["`https://a.es`", "||https://a.es||", "<https://a.es>", "https://a.es/?invitacion=abc", "https://", "hola"] {
+        assert_eq!(e(t), "", "{t}");
+    }
+}
+
 fn poner_mensajes(d: &Datos, filas: Vec<crate::Mensaje>) {
     let m = d.get_mensajes();
     let viejas = m.as_any().downcast_ref::<VecModel<crate::Mensaje>>().filter(|m| m.row_count() > 0 && m.row_count() <= filas.len() && m.iter().zip(&filas).all(|(a, b)| a.id == b.id));

@@ -415,7 +415,7 @@ impl App {
         Ok(())
     }
     pub fn poner_volumen(&mut self, uid: &str, n: u32) {
-        let n = n.min(200);
+        let n = n.min(400);
         self.guardado.volumenes.insert(uid.into(), n);
         if let Some(l) = &self.llamada {
             for (s, _) in l.gente.iter().filter(|(_, p)| p.uid == uid) {

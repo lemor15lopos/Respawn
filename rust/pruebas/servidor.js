@@ -74,6 +74,7 @@ const almacen = new Map(), usuarios = new Map(), sockets = new Set(), presentes 
       if (alm && req.method === "POST") { almacen.set(alm, Buffer.concat(trozos)); return fin(200, {}); }
       if (alm) { const f = almacen.get(alm); if (!f) return fin(404, { message: "no existe" }); res.writeHead(200); return res.end(f); }
       const b = trozos.length ? JSON.parse(Buffer.concat(trozos)) : null;
+      if (u.pathname === "/functions/v1/vista") return fin(200, b.url.includes("nada") ? null : { sitio: "Ejemplo", titulo: "Un título de prueba", texto: "La descripción de la página enlazada, algo larga para que ocupe dos líneas.", foto: "data:image/png;base64," + fs.readFileSync(path.join(__dirname, "../app/ui/bot-portada.png")).toString("base64") });
       if (u.pathname === "/auth/v1/token") {
         if (u.searchParams.get("grant_type") === "refresh_token") return fin(200, sesion(b.refresh_token.slice(2)));
         const id = usuarios.get(b.email.split("@")[0]);

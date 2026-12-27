@@ -1,5 +1,11 @@
 // Iconos (trazos SVG propios) y emojis del selector
 const TRAZOS = {
+  bot:'<rect x="4" y="8" width="16" height="11" rx="4"/><path d="M12 8V4M9 13v1.500M15 13v1.500M2 12.500v3M22 12.500v3"/>',
+  plegar:'<path d="M6 9.500l6 6 6-6"/>',
+  escudo:'<path d="M12 3l7 3v5c0 4.500-3 8-7 10-4-2-7-5.500-7-10V6z"/>',
+  prohibido:'<circle cx="12" cy="12" r="8.500"/><path d="M6 6l12 12"/>',
+  salir:'<path d="M10 4H5v16h5M15 8l4 4-4 4M19 12H9"/>',
+  izquierda:'<path d="M14.500 6l-6 6 6 6"/>', derecha:'<path d="M9.500 6l6 6-6 6"/>', arriba:'<path d="M12 19V5M6 11l6-6 6 6"/>',
   ojo:'<path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
   "ojo-no":'<path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12zM4 4l16 16"/><circle cx="12" cy="12" r="3"/>',
   rayo:'<path d="M13 2 4 14h7l-1 8 9-12h-7z"/>',

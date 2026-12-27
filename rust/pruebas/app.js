@@ -47,12 +47,13 @@ probar(async s => {
 
   await ana.di("pulsar rol-nuevo"); let r = await ana.hasta("editor de rango", v => v.dialogoTitulo === "Rango");
   await ana.di("campo nombre=Jefes"); await ana.di("campo color=#ff8800"); await ana.di("campo rango=9"); await ana.di("campo p_messages=1"); await ana.foto("2-rango");
-  await ana.di("pulsar " + r.campos.find(c => c.includes("rol-guardar")).split("|")[1]); await ana.hasta("guarda el rango", v => !v.dialogo);
-  await ana.di("miembro bru"); r = await ana.hasta("ficha de miembro", v => v.campos.some(c => c.includes("|Jefes|")));
+  await ana.di("pulsar " + r.campos.find(c => c.includes("rol-guardar")).split("|")[1]); await ana.hasta("guarda el rango", v => v.dialogoTitulo !== "Rango"); await ana.di("cerrar"); await ana.hasta("se cierra", v => !v.dialogo);
+  await ana.di("miembro bru"); r = await ana.hasta("ficha de miembro", v => v.dialogo && v.campos.some(c => c.includes("|Jefes|")));
   await ana.di(`campo ${r.campos.find(c => c.includes("|Jefes|")).split("|")[1]}=1`); await ana.di("pulsar " + r.campos.find(c => c.includes("|rangos:")).split("|")[1]);
   await bru.hasta("con rango ya puede escribir", v => v.pista === "Mensaje para avisos"); await ana.hasta("grupo del rango", v => v.miembros.includes("Jefes — 1"));
 
   await bru.di("fila general"); await ana.di("fila general"); await bru.hasta("general", v => v.titulo === "general"); await ana.hasta("general", v => v.titulo === "general");
+  await bru.di("enviar mira https://ejemplo.es/a."); await ana.hasta("vista previa del enlace", v => v.extra.vistas.join() === "https://ejemplo.es/a|Ejemplo|Un título de prueba|400", 8000); await ana.foto("20-vista"); await bru.di("enviar y https://nada.es"); await ana.hasta("sin vista si no hay datos", v => v.mensajes.at(-1).includes("nada.es") && v.extra.vistas.length === 1);
   await ana.di("enviar uno"); await bru.hasta("chat en el servidor", v => v.mensajes.includes("ana: uno"));
   await bru.di("mensaje responder uno"); await bru.di("enviar respuesta"); await ana.hasta("respuesta con cita", v => v.mensajes.includes("bru: respuesta <ana: uno>"));
   const id = (await sql("select id from public.messages where content='uno'"))[0].id;

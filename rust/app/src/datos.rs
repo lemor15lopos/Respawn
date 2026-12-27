@@ -226,7 +226,11 @@ impl Guardado {
         });
     }
 }
-pub const LIMPIEZA: [(&str, &str); 3] = [("ruido", "Quitar el ruido"), ("voz", "Aislamiento de voz"), ("nada", "No quitar nada")];
+pub const LIMPIEZA: [(&str, &str, &str); 3] = [
+    ("ruido", "Quitar el ruido", "Calla el ventilador, el teclado y los ruidos de fondo. Va bien para casi todo el mundo."),
+    ("voz", "Aislamiento de voz", "Deja pasar solo tu voz: calla también la tele y a la gente que hable más lejos que tú. Acerca el micrófono a la boca."),
+    ("nada", "No quitar nada", "Tu micrófono tal cual, para música o micros de estudio."),
+];
 #[derive(Serialize, Deserialize)]
 pub struct Sonido {
     pub estilo: String,

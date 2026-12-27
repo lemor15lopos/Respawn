@@ -62,6 +62,26 @@ pub async fn foto(api: &Api, bus: &crate::Bus, ruta: &str) -> Option<Foto> {
     }
     tokio::task::spawn_blocking(|| miniatura(b, 420, 300)).await.ok()?
 }
+#[derive(Clone)]
+pub struct Vista {
+    pub sitio: String,
+    pub titulo: String,
+    pub texto: String,
+    pub foto: Option<Foto>,
+}
+pub async fn vista(api: &Api, u: &str) -> Option<Vista> {
+    static TURNO: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(3);
+    let _t = TURNO.acquire().await.ok()?;
+    let v = api.funcion("vista", serde_json::json!({"url": u})).await.ok()?;
+    let t = |k: &str| v[k].as_str().unwrap_or("").to_string();
+    let b = v["foto"].as_str().and_then(|f| base64::Engine::decode(&base64::engine::general_purpose::STANDARD, f.split_once(";base64,")?.1).ok());
+    let foto = match b {
+        Some(b) => tokio::task::spawn_blocking(|| miniatura(b, 400, 240)).await.ok()?,
+        None => None,
+    };
+    let v = Vista { sitio: t("sitio"), titulo: t("titulo"), texto: t("texto"), foto };
+    (!v.titulo.is_empty() || v.foto.is_some()).then_some(v)
+}
 pub async fn foto_grande(api: &Api, ruta: &str) -> Option<Foto> {
     let b = api.bajar("archivos", ruta, 15 * 1024 * 1024).await.ok()?;
     tokio::task::spawn_blocking(|| miniatura(b, 1920, 1440)).await.ok()?
