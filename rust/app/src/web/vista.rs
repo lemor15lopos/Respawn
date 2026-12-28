@@ -130,7 +130,7 @@ pub fn entrada() -> Trozos {
         t("presenta", html! { section.presenta {
             div.insignia { img src="icono.svg" alt="" width="44" height="44"; "Respawn" }
             h2 { "Tu escuadrón" br; "te espera." }
-            ul { (ventaja("micro", "Voz, cámara y pantalla", "Con aislamiento del ruido de casa")) (ventaja("amigos", "Servidores para tu gente", "Canales, roles, bots y comandos")) (ventaja("rayo", "Consume muy poco", "La app: 130 MB como máximo")) }
+            ul { (ventaja("micro", "Voz, cámara y pantalla", "Con aislamiento del ruido de casa")) (ventaja("amigos", "Servidores para tu gente", "Canales, roles, bots y comandos")) (ventaja("rayo", "Consume muy poco", "La app: menos de 200 MB en llamada")) }
         } }),
         t("datos", html! { section.datos {
             img.solo src="icono.svg" alt="" width="64" height="64";
