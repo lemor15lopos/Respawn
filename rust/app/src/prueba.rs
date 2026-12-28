@@ -4,8 +4,79 @@ use slint::{
     platform::{Key, PointerEventButton, WindowEvent},
     ComponentHandle, LogicalPosition, LogicalSize, Model, SharedString,
 };
-use std::io::{BufRead, Write};
-pub static CUADROS: std::sync::LazyLock<std::sync::Mutex<std::collections::BTreeMap<String, u32>>> = std::sync::LazyLock::new(Default::default);
+use std::{
+    cell::RefCell,
+    collections::BTreeMap,
+    io::{BufRead, Write},
+    sync::{LazyLock, Mutex},
+    time::Instant,
+};
+pub static CUADROS: LazyLock<Mutex<BTreeMap<String, u32>>> = LazyLock::new(Default::default);
+/// Retraso de cada imagen, desde que se captura hasta que se ve, por flujo.
+pub static RETRASOS: LazyLock<Mutex<BTreeMap<String, Vec<f32>>>> = LazyLock::new(Default::default);
+thread_local! {
+    static PUESTAS: RefCell<BTreeMap<String, u32>> = RefCell::default();
+    static MEDIDO: RefCell<Option<(Instant, f64)>> = RefCell::default();
+}
+
+/// Se ha puesto una imagen en la ventana, pero aún no se ha pintado.
+pub fn puesta(f: &str, c: &voz::Cuadro) {
+    if let Some(t) = voz::marca::leer(&c.rgba, c.ancho as usize, c.alto as usize) {
+        PUESTAS.with_borrow_mut(|p| p.insert(f.into(), t));
+    }
+}
+/// La ventana acaba de pintarse.
+pub fn pintada() {
+    let ya = voz::marca::ahora();
+    for (f, t) in PUESTAS.take() {
+        RETRASOS.lock().unwrap().entry(f).or_default().push(ya.wrapping_sub(t) as f32 / 10.0);
+    }
+}
+/// Segundos de procesador y megas: conjunto privado, reservados y máximo reservado.
+fn gasto() -> (f64, [f64; 3]) {
+    use windows_sys::Win32::{Foundation::FILETIME, System::{ProcessStatus::*, Threading::*}};
+    // SAFETY: estructuras locales con su tamaño; el proceso es el propio.
+    unsafe {
+        let (yo, mut t) = (GetCurrentProcess(), [FILETIME::default(); 4]);
+        let [a, b, c, d] = &mut t;
+        GetProcessTimes(yo, a, b, c, d);
+        let s = |f: &FILETIME| ((f.dwHighDateTime as u64) << 32 | f.dwLowDateTime as u64) as f64 / 1e7;
+        let mut m: PROCESS_MEMORY_COUNTERS_EX2 = std::mem::zeroed();
+        m.cb = size_of::<PROCESS_MEMORY_COUNTERS_EX2>() as u32;
+        K32GetProcessMemoryInfo(yo, (&raw mut m).cast(), m.cb);
+        let mb = |n: usize| (n as f64 / 1048576.0 * 10.0).round() / 10.0;
+        (s(&t[2]) + s(&t[3]), [mb(m.PrivateWorkingSetSize), mb(m.PrivateUsage), mb(m.PeakPagefileUsage)])
+    }
+}
+/// Lo medido desde la última vez: imágenes por segundo y retraso de cada vídeo, procesador (100 = un núcleo) y memoria.
+fn medir() -> serde_json::Value {
+    let (cpu, mem) = gasto();
+    let (ya, antes) = (Instant::now(), MEDIDO.with_borrow_mut(|m| m.replace((Instant::now(), cpu))));
+    let seg = antes.map_or(0.0, |a| (ya - a.0).as_secs_f64()).max(0.001);
+    let r2 = |x: f64| (x * 100.0).round() / 100.0;
+    let videos: BTreeMap<String, _> = std::mem::take(&mut *RETRASOS.lock().unwrap()).into_iter().map(|(f, mut l)| {
+        l.sort_by(f32::total_cmp);
+        let en = |p: f32| l[((l.len() - 1) as f32 * p) as usize];
+        (f, serde_json::json!({"fps": r2(l.len() as f64 / seg), "mediana": en(0.5), "p95": en(0.95), "max": en(1.0)}))
+    }).collect();
+    serde_json::json!({"seg": r2(seg), "cpu": r2(antes.map_or(0.0, |a| cpu - a.1) * 100.0 / seg), "privada": mem[0], "reservada": mem[1], "maxima": mem[2], "videos": videos})
+}
+
+/// `RESPAWN_ESCRITORIO`: escritorio aparte donde abrir la ventana. `RESPAWN_FUERA`: dónde ponerla, sin activarla, para que no se vea.
+pub fn preparar() {
+    use windows_sys::Win32::System::StationsAndDesktops::{CreateDesktopW, SetThreadDesktop};
+    if let Ok(n) = std::env::var("RESPAWN_ESCRITORIO") {
+        let n: Vec<u16> = n.encode_utf16().chain([0]).collect();
+        // SAFETY: la cadena acaba en cero y este hilo aún no tiene ventanas.
+        unsafe {
+            let e = CreateDesktopW(n.as_ptr(), std::ptr::null(), std::ptr::null(), 0, 0x1000_0000, std::ptr::null());
+            assert!(SetThreadDesktop(e) != 0, "no se pudo usar el escritorio de pruebas");
+        }
+    }
+    let Some((x, y)) = std::env::var("RESPAWN_FUERA").ok().and_then(|t| t.split_once(',').and_then(|(x, y)| Some((x.parse::<i32>().ok()?, y.parse::<i32>().ok()?)))) else { return };
+    use slint::winit_030::winit::{dpi::PhysicalPosition, platform::windows::WindowAttributesExtWindows};
+    let _ = slint::BackendSelector::new().backend_name("winit".into()).renderer_name("software".into()).with_winit_window_attributes_hook(move |a| a.with_active(false).with_skip_taskbar(true).with_position(PhysicalPosition::new(x, y))).select();
+}
 
 fn orden(v: &Ventana, l: &str) -> Option<()> {
     let (o, x) = l.split_once(' ').unwrap_or((l, ""));
@@ -65,6 +136,15 @@ fn orden(v: &Ventana, l: &str) -> Option<()> {
         "quitar" => d.invoke_quitar_adjunto(x.parse().ok()?),
         "corregir" => x.split_once(' ').map(|(i, t)| d.invoke_corregir(i.into(), t.into()))?,
         "cerrar-grande" => d.set_grande("".into()),
+        "grande" => {
+            let g = d.get_videos().iter().find(|y| y.nombre.starts_with(x))?;
+            d.set_grande_foto(g.foto);
+            d.set_grande(g.flujo);
+        }
+        "medir" => {
+            println!("{}", medir());
+            return Some(());
+        }
         "boton" => {
             let (t, b) = x.split_once('|')?;
             let m = d.get_mensajes().iter().filter(|m| m.texto.starts_with(t)).last()?;

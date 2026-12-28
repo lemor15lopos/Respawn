@@ -1,6 +1,8 @@
 //! Llamadas de voz directas entre participantes, compatibles con las de la web.
 mod audio;
 pub mod lectura;
+#[cfg(feature = "prueba")]
+pub mod marca;
 pub mod notas;
 pub mod sonidos;
 mod video;

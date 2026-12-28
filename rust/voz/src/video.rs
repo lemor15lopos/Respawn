@@ -222,8 +222,19 @@ pub fn captura() -> Option<(u32, u32, Vec<u8>)> {
     Some((w as u32, h as u32, b))
 }
 fn abrir(q: Que, c: Calidad) -> Option<Fuente> {
-    if cfg!(feature = "prueba") {
+    #[cfg(feature = "prueba")]
+    {
+        use crate::marca;
         let mut n = 0usize;
+        if q == Que::Pan && std::env::var_os("PANTALLA_REAL").is_some() {
+            let mut f = captura::abrir(q, c)?;
+            return Some(Box::new(move |b| {
+                let t = marca::ahora();
+                let (w, h) = f(b)?;
+                marca::poner(b, w, h, t);
+                Some((w, h))
+            }));
+        }
         if q == Que::Pan && std::env::var_os("PANTALLA_GRANDE").is_some() {
             return Some(Box::new(move |b| {
                 n += 1;
@@ -234,6 +245,7 @@ fn abrir(q: Que, c: Calidad) -> Option<Fuente> {
                         b.extend([v, v, if x < 960 { 220 } else { v }, 255]);
                     }
                 }
+                marca::poner(b, 1920, 1080, marca::ahora());
                 Some((1920, 1080))
             }));
         }
@@ -245,6 +257,7 @@ fn abrir(q: Que, c: Calidad) -> Option<Fuente> {
             Some((640, 360))
         }));
     }
+    #[cfg(not(feature = "prueba"))]
     captura::abrir(q, c)
 }
 

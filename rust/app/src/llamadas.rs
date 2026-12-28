@@ -123,6 +123,7 @@ fn pintor(bus: &Bus) -> voz::Pintor {
             #[cfg(feature = "prueba")]
             {
                 *crate::prueba::CUADROS.lock().unwrap().entry(f.clone()).or_insert(0u32) += 1;
+                crate::prueba::puesta(&f, &c);
             }
             FOTOS.with_borrow_mut(|m| m.insert(f, foto));
         });

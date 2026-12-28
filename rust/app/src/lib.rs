@@ -254,6 +254,8 @@ pub fn escritorio() -> Result<(), slint::PlatformError> {
     if !cfg!(feature = "prueba") {
         sistema::registrar();
     }
+    #[cfg(feature = "prueba")]
+    prueba::preparar();
     let v = Ventana::new()?;
     let bandeja = Bandeja::new()?;
     let (tx, rx) = unbounded_channel();
@@ -279,6 +281,8 @@ pub fn escritorio() -> Result<(), slint::PlatformError> {
         }
         let poner = |si| if let Some(v) = w.upgrade() { v.global::<Datos>().set_soltando(si) };
         match e {
+            #[cfg(feature = "prueba")]
+            WindowEvent::RedrawRequested => slint::Timer::single_shot(Duration::ZERO, prueba::pintada),
             WindowEvent::HoveredFile(_) => poner(true),
             WindowEvent::HoveredFileCancelled => poner(false),
             WindowEvent::DroppedFile(p) => {
