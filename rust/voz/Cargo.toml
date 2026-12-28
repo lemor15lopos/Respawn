@@ -28,9 +28,9 @@ web-sys = { version = "0.3", features = [
     "AnalyserNode", "AudioBuffer", "AudioBufferSourceNode", "AudioContext", "AudioContextOptions", "AudioContextState", "AudioDestinationNode", "AudioNode", "AudioParam", "AudioWorklet", "AudioWorkletNode", "AudioWorkletNodeOptions",
     "BaseAudioContext", "Blob", "BlobPropertyBag", "CanvasRenderingContext2d", "ChannelCountMode", "Document", "DisplayMediaStreamConstraints", "DynamicsCompressorNode", "Element", "Event", "EventTarget", "GainNode",
     "HtmlAudioElement", "HtmlCanvasElement", "HtmlElement", "HtmlMediaElement", "HtmlVideoElement", "ImageData", "KeyboardEvent", "MediaDeviceInfo", "MediaDeviceKind", "MediaDevices", "MediaStream", "MediaStreamAudioDestinationNode", "MediaStreamAudioSourceNode",
-    "MediaStreamConstraints", "MediaStreamTrack", "MediaStreamTrackState", "MessageEvent", "MessagePort", "MouseEvent", "Navigator", "Node", "NodeList", "OfflineAudioContext", "Performance", "Response", "RtcConfiguration", "RtcIceCandidate", "RtcPeerConnection",
+    "MediaStreamConstraints", "MediaStreamTrack", "MediaStreamTrackState", "MediaTrackSettings", "MessageEvent", "MessagePort", "MouseEvent", "Navigator", "Node", "NodeList", "OfflineAudioContext", "Performance", "Response", "RtcConfiguration", "RtcIceCandidate", "RtcPeerConnection",
     "RtcPeerConnectionIceEvent", "RtcPeerConnectionState", "RtcRtpParameters", "RtcRtpReceiver", "RtcRtpSender", "RtcRtpTransceiver", "RtcRtpTransceiverDirection", "RtcRtpTransceiverInit", "RtcSdpType", "RtcSessionDescription", "RtcSessionDescriptionInit",
-    "RtcSignalingState", "RtcStatsReport", "SpeechSynthesis", "SpeechSynthesisUtterance", "SpeechSynthesisVoice", "Url", "Window",
+    "RtcSignalingState", "RtcStatsReport", "SpeechSynthesis", "SpeechSynthesisUtterance", "SpeechSynthesisVoice", "Url", "Window", "console",
 ] }
 
 [target.'cfg(windows)'.dependencies]
