@@ -1,7 +1,8 @@
-use crate::{archivos::{self, Foto}, caras::{self, Medida}, chats::{self, Envio, Pagina, Traida}, datos::*, juegos, llamadas::{huella, CALIDADES, EnLlamada, Entrante}, sistema, temas::{self, Aspecto, AJUSTES, COLORES, FUENTES}, texto::{enorme, rico}, Adjunto, Amigo, Bus, Campo, Datos, Chip, Fila, Ventana};
+use crate::{archivos::{self, Foto}, disco, oido, caras::{self, Medida}, chats::{self, Envio, Pagina, Traida}, datos::*, juegos, llamadas::{huella, CALIDADES, EnLlamada, Entrante}, sistema, temas::{self, Aspecto, AJUSTES, COLORES, FUENTES}, texto::{enorme, rico}, Adjunto, Amigo, Bus, Campo, Datos, Chip, Fila, Ventana};
 use chrono::Datelike;
 use nucleo::{
     api::Api,
+    reloj::{aparte, lanzar, sleep, Duration, Instant},
     vivo::{tablas, Orden, Suceso},
     Fallo, Res,
 };
@@ -11,7 +12,6 @@ use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
     sync::Arc,
-    time::{Duration, Instant},
 };
 use tokio::sync::mpsc::UnboundedSender;
 use voz::sonidos::Sonidos;
@@ -75,6 +75,9 @@ pub struct App {
     pub servidores: Vec<Servidor>,
     pub canales: HashMap<String, Canal>,
     pub amistades: Vec<Amistad>,
+    /// Quién está en cada grupo, por orden de llegada.
+    pub grupos: HashMap<String, Vec<(i64, String)>>,
+    grupo: String,
     pub perfiles: HashMap<String, Perfil>,
     pub bloqueados: HashSet<String>,
     pub linea: HashMap<String, Vivo>,
@@ -210,7 +213,34 @@ fn fila(id: impl Into<String>, t: impl Into<String>, detalle: &str, o: &[&str]) 
 fn par(l: &[(&str, &str)]) -> C {
     C("par".into(), "".into(), "".into(), "flojo".into(), false, l.iter().flat_map(|x| [x.0.to_string(), x.1.to_string()]).collect(), 0)
 }
-const MIOS: [&str; 4] = ["Mi perfil", "Apariencia", "Voz y micrófono", "Sonidos y avisos"];
+const MIOS: [&str; 6] = ["Mi perfil", "Cuenta", "Privacidad", "Apariencia", "Voz y micrófono", "Sonidos y avisos"];
+const QUIEN: [(&str, &str); 3] = [("todos", "Cualquiera"), ("conocidos", "Solo quien tenga un amigo o un servidor en común"), ("nadie", "Nadie")];
+const SUELTOS: [(&str, &str); 4] = [("mencion", "Cuando te mencionan"), ("entra", "Cuando alguien entra en la llamada"), ("sale", "Cuando alguien sale de la llamada"), ("silenciar", "Al silenciarte o ensordecerte")];
+/// Cada paso: título, lo que se explica y a dónde lleva su botón.
+type Paso = (&'static str, &'static [(&'static str, &'static str)], (&'static str, &'static str));
+const GUIA: [Paso; 6] = [
+    ("Te damos la bienvenida", &[("Tu perfil", "Abajo a la izquierda está tu nombre. Púlsalo para cambiar tu estado, tu foto y tus colores."), ("Esta guía", "Son seis pasos cortos. La tienes siempre en Ajustes, dentro de «Cuenta».")], ("abrir:yo", "Poner mi foto")),
+    ("Tus amigos", &[("Añadir a alguien", "Pulsa + encima de tus mensajes y escribe su nombre de usuario. Cuando acepte, ya podéis hablar."), ("Escribir y llamar", "Pulsa en un amigo para abrir su chat. El teléfono de arriba le llama.")], ("abrir:amigo", "Añadir a un amigo")),
+    ("Grupos", &[("Varios amigos a la vez", "Pulsa el icono de las dos personas, encima de tus mensajes, y marca a quién quieres meter. Caben 10 y no hace falta crear un servidor."), ("Llamadas en grupo", "El teléfono llama a todos, y quien llegue tarde puede entrar igual.")], ("abrir:grupo", "Crear un grupo")),
+    ("Servidores", &[("Un sitio para tu gente", "Con el + de la barra de la izquierda creas uno o entras con un enlace. Dentro hay canales para escribir y canales de voz."), ("Invitar", "Pulsa el icono de invitar, junto al nombre del servidor, y manda el enlace."), ("Clic derecho", "Sobre un canal, una persona o un mensaje tienes todo lo que se puede hacer. En el móvil, deja el dedo puesto.")], ("abrir:servidores", "Crear o unirme a uno")),
+    ("Voz, cámara y pantalla", &[("Hablar", "Entra en un canal de voz o llama desde un chat. Abajo a la izquierda te silencias y cuelgas."), ("Compartir la pantalla", "En la llamada, pulsa el monitor. Para ver la de otro a pantalla completa, pulsa encima; con Esc sales."), ("Que se te oiga bien", "En los ajustes de voz eliges el micrófono y quitas el ruido de casa.")], ("abrir:voz", "Probar mi micrófono")),
+    ("Escribir más rápido", &[("Atajos", "Ctrl + K abre cualquier chat. Escribe @ para mencionar, : para un emoji y / para usar un comando."), ("Mensajes", "Pasa el ratón por encima de uno para responder o reaccionar. Con la flecha hacia arriba corriges el último que mandaste.")], ("abrir:atajos", "Ver todos los atajos")),
+];
+fn secreto(id: &str, t: &str) -> C {
+    C("secreto".into(), id.into(), t.into(), String::new(), false, vec![], 0)
+}
+fn parejas(l: &[(String, &str)], fuerte: bool) -> C {
+    C("par".into(), "".into(), "".into(), if fuerte { "" } else { "flojo" }.into(), false, l.iter().flat_map(|x| [x.0.clone(), x.1.to_string()]).collect(), 0)
+}
+fn aparato(a: &str) -> String {
+    let en = [("Android", "Android"), ("iPhone", "iPhone"), ("iPad", "iPad"), ("Windows", "Windows"), ("Mac OS", "Mac"), ("Linux", "Linux")].iter().find(|x| a.contains(x.0)).map_or("", |x| x.1);
+    match (a.contains("Respawn"), en) {
+        (true, "") => "Respawn".into(),
+        (true, en) => format!("Respawn para {en}"),
+        (_, "") => "Otro aparato".into(),
+        (_, en) => format!("Navegador en {en}"),
+    }
+}
 fn casilla(id: impl Into<String>, t: impl Into<String>, v: bool) -> C {
     C("casilla".into(), id.into(), t.into(), String::new(), v, vec![], 0)
 }
@@ -222,7 +252,7 @@ impl App {
     pub fn new(api: Arc<Api>, bus: Bus, vivo: UnboundedSender<Orden>, voz: UnboundedSender<voz::Aviso>) -> Self {
         let cola = chats::cola(api.clone(), bus.clone());
         Self {
-            api, bus, vivo, cola, yo: Perfil::default(), guardado: Guardado::default(), servidores: vec![], canales: HashMap::new(), amistades: vec![],
+            api, bus, vivo, cola, yo: Perfil::default(), guardado: Guardado::default(), servidores: vec![], canales: HashMap::new(), amistades: vec![], grupos: HashMap::new(), grupo: String::new(),
             perfiles: HashMap::new(), bloqueados: HashSet::new(), linea: HashMap::new(), detalle: None, detalles: HashMap::new(), paginas: vec![], ultimos: HashMap::new(), cargando: false, cargando_mas: false, por_marcar: 0, no_leido: None, salto: None, enviados: 0, juego: String::new(), jugando: None, mirado: None, preguntado: false, cargado: None, canal: None, mensajes: vec![],
             reacciones: vec![], escribiendo: HashMap::new(), avisado: None, respuesta: None, hay_mas: false, atento: true, aviso_hasta: None,
             invitacion: None, refrescar: None, adjuntos: vec![], recorte: None, borradores: HashMap::new(), destapados: HashSet::new(), vistas: HashMap::new(), primer_nuevo: None, fotos: HashMap::new(), pidiendo: HashSet::new(), llamada: None, grabadora: None, sonando: None, en_pausa: None, aparatos: Default::default(), seccion: Default::default(), probando: false, mudo: false, sordo: false, mudo_antes: false, silencio: None, aspecto: Aspecto::cargar(), entrante: None, voz, sonidos: Sonidos::default(),
@@ -244,7 +274,7 @@ impl App {
     }
     pub fn guardar(&self) {
         if let Ok(t) = serde_json::to_vec(&self.guardado) {
-            let _ = std::fs::write(sistema::carpeta().join(format!("{}.json", self.yo.id)), t);
+            disco::escribir(sistema::carpeta().join(format!("{}.json", self.yo.id)), &t);
         }
     }
 
@@ -266,18 +296,19 @@ impl App {
     async fn cargar(&mut self) -> Res<()> {
         let id = self.api.yo().await.ok_or_else(|| Fallo("Sesión cerrada".into()))?;
         let igual = format!("eq.{id}");
-        let (por_nombre, por_sitio, solo) = ([("order", "name")], [("order", "position")], [("select", "blocked")]);
+        let (por_nombre, por_sitio, solo, por_id) = ([("order", "name")], [("order", "position")], [("select", "blocked")], [("order", "id")]);
         let yo = [("id", igual.as_str())];
-        let (yo, servidores, canales, amistades, bloqueos) = tokio::join!(self.api.leer::<Perfil>("profiles", &yo), self.api.leer::<Servidor>("servers", &por_nombre), self.api.leer::<Canal>("channels", &por_sitio),
-            self.api.leer::<Amistad>("friendships", &[]), self.api.leer::<Value>("blocks", &solo));
+        let (yo, servidores, canales, amistades, bloqueos, grupos) = tokio::join!(self.api.leer::<Perfil>("profiles", &yo), self.api.leer::<Servidor>("servers", &por_nombre), self.api.leer::<Canal>("channels", &por_sitio),
+            self.api.leer::<Amistad>("friendships", &[]), self.api.leer::<Value>("blocks", &solo), self.api.leer::<EnGrupo>("group_members", &por_id));
         let yo = yo?.into_iter().next().ok_or_else(|| Fallo("Tu cuenta ya no existe".into()))?;
-        self.guardado = std::fs::read(sistema::carpeta().join(format!("{id}.json"))).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        self.guardado = sistema::recordado(&sistema::carpeta().join(format!("{id}.json"))).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         self.guardado.usar_voz();
         self.perfiles.insert(id.clone(), yo.clone());
         self.servidores = servidores?;
         self.canales = canales?.into_iter().map(|c| (c.id.clone(), c)).collect();
         self.amistades = amistades?;
-        self.traer_perfiles(self.amistades.iter().flat_map(|a| [a.requester.clone(), a.addressee.clone()]).collect::<Vec<_>>()).await?;
+        self.poner_grupos(grupos.unwrap_or_default());
+        self.traer_perfiles(self.amistades.iter().flat_map(|a| [a.requester.clone(), a.addressee.clone()]).chain(self.de_grupos()).collect::<Vec<_>>()).await?;
         if let Ok(b) = bloqueos {
             self.bloqueados = b.iter().filter_map(|x| x["blocked"].as_str().map(Into::into)).collect();
         }
@@ -285,7 +316,7 @@ impl App {
         self.al_dia().await?;
         let config = json!({"presence": {"enabled": true, "key": id}, "broadcast": {"self": false}, "private": false,
             "postgres_changes": tablas(&[("messages", "*"), ("friendships", "*"), ("reactions", "*"), ("channels", "*"), ("categories", "*"),
-                ("members", "*"), ("roles", "*"), ("member_roles", "*"), ("channel_roles", "*")])});
+                ("members", "*"), ("roles", "*"), ("member_roles", "*"), ("channel_roles", "*"), ("group_members", "*")])});
         let _ = self.vivo.send(Orden::Unir { canal: "vivo".into(), config });
         self.anunciar();
         self.ui(|d| {
@@ -302,6 +333,13 @@ impl App {
             self.pintar();
         }
         self.adelantar();
+        if !self.guardado.guia {
+            self.guardado.guia = true;
+            self.guardar();
+            if self.amistades.is_empty() && self.servidores.is_empty() && self.invitacion.is_none() && cfg!(not(feature = "prueba")) {
+                self.guia(0);
+            }
+        }
         if let Some(i) = self.invitacion.take() {
             match i.strip_prefix("canal:") {
                 Some(c) => self.ir(c).await?,
@@ -324,10 +362,31 @@ impl App {
         let _ = self.vivo.send(Orden::Anunciar { canal: "vivo".into(), datos });
     }
     async fn indice(&mut self) -> Res<()> {
-        self.servidores = self.api.leer("servers", &[("order", "name")]).await?;
-        let canales: Vec<Canal> = self.api.leer("channels", &[("order", "position")]).await?;
-        self.canales = canales.into_iter().map(|c| (c.id.clone(), c)).collect();
-        Ok(())
+        let (servidores, canales, grupos) = tokio::join!(self.api.leer("servers", &[("order", "name")]), self.api.leer::<Canal>("channels", &[("order", "position")]), self.api.leer::<EnGrupo>("group_members", &[("order", "id")]));
+        self.servidores = servidores?;
+        self.canales = canales?.into_iter().map(|c| (c.id.clone(), c)).collect();
+        self.poner_grupos(grupos?);
+        self.traer_perfiles(self.de_grupos().collect::<Vec<_>>()).await
+    }
+    fn poner_grupos(&mut self, l: Vec<EnGrupo>) {
+        self.grupos.clear();
+        for g in l {
+            self.grupos.entry(g.channel_id).or_default().push((g.id, g.user_id));
+        }
+    }
+    fn de_grupos(&self) -> impl Iterator<Item = String> + '_ {
+        self.grupos.values().flatten().map(|g| g.1.clone())
+    }
+    pub fn del_grupo(&self, c: &str) -> Vec<&str> {
+        self.grupos.get(c).into_iter().flatten().map(|x| x.1.as_str()).collect()
+    }
+    /// El grupo que se está viendo.
+    pub fn grupo_abierto(&self) -> Option<&Canal> {
+        self.canal.as_ref().and_then(|c| self.canales.get(c)).filter(|c| c.es_grupo())
+    }
+    pub fn fila_grupo(&self, c: &Canal) -> Fila {
+        let t = self.titulo(c);
+        Fila { tipo: "grupo".into(), id: c.id.as_str().into(), icono: letra(&t).into(), texto: t.into(), color: color(&self.aspecto.tema.acento2), cara: c.icon_path.as_deref().unwrap_or("").into(), viva: true, ..Default::default() }
     }
     pub async fn traer_perfiles(&mut self, ids: impl IntoIterator<Item = String>) -> Res<()> {
         let faltan: HashSet<String> = ids.into_iter().filter(|i| !self.perfiles.contains_key(i)).collect();
@@ -388,7 +447,7 @@ impl App {
             return;
         }
         let (api, bus, id) = (self.api.clone(), self.bus.clone(), id.to_string());
-        tokio::spawn(async move {
+        lanzar(async move {
             let Ok(v) = api.rpc("bot_menu", json!({"c": id})).await else { return };
             let l: Vec<crate::ordenes::Orden> = serde_json::from_value(v).unwrap_or_default();
             let _ = bus.ventana.upgrade_in_event_loop(move |_| crate::ORDENES.with_borrow_mut(|o| *o = l));
@@ -402,7 +461,7 @@ impl App {
             let l: Vec<Adjunto> = l.into_iter().map(|(n, t, f)| Adjunto { nombre: n.into(), peso: t.into(), foto: f.map(slint::Image::from_rgba8).unwrap_or_default() }).collect();
             d.set_lista_adjuntos(ModelRc::new(VecModel::from(l)));
         };
-        let ficha = |p: &PathBuf| (archivos::nombre(p), archivos::tamano(std::fs::metadata(p).map_or(0, |m| m.len() as i64)));
+        let ficha = |p: &PathBuf| (archivos::nombre(p), archivos::tamano(disco::pesa(p).unwrap_or(0) as i64));
         let sin: Vec<_> = l.iter().map(|p| ficha(p)).map(|(n, t)| (n, t, None)).collect();
         let t = nombres.clone();
         self.ui(move |d| {
@@ -411,8 +470,8 @@ impl App {
         });
         if l.iter().any(|p| archivos::tipo(p).starts_with("image/")) {
             let bus = self.bus.clone();
-            tokio::task::spawn_blocking(move || {
-                let con: Vec<_> = l.iter().map(|p| (ficha(p), archivos::previa(p))).map(|((n, t), f)| (n, t, f)).collect();
+            lanzar(async move {
+                let Ok(con) = aparte(move || l.iter().map(|p| (ficha(p), archivos::previa(p))).map(|((n, t), f)| (n, t, f)).collect::<Vec<_>>()).await else { return };
                 let _ = bus.ventana.upgrade_in_event_loop(move |v| {
                     let d = v.global::<Datos>();
                     if d.get_adjuntos() == nombres.as_str() {
@@ -436,7 +495,7 @@ impl App {
                 continue;
             }
             let (api, bus) = (self.api.clone(), self.bus.clone());
-            tokio::spawn(async move {
+            lanzar(async move {
                 let v = archivos::vista(&api, &u).await;
                 bus.enviar(Accion::Vista(u, v));
             });
@@ -451,7 +510,7 @@ impl App {
         }
         self.pidiendo.extend(faltan.iter().cloned());
         let (api, bus) = (self.api.clone(), self.bus.clone());
-        tokio::spawn(async move {
+        lanzar(async move {
             for r in faltan {
                 let f = archivos::foto(&api, &bus, &r).await;
                 bus.enviar(Accion::Foto(r, f));
@@ -566,7 +625,11 @@ impl App {
             if !dms.is_empty() {
                 l.push(fila("titulo", "", "Mensajes directos"));
             }
-            l.extend(dms.iter().map(|(c, u, m)| Fila { previa: if m.user_id == self.yo.id { format!("Tú: {}", m.resumen()) } else { m.resumen() }.into(), cuando: m.cuando().into(), apagada: self.callado(&c.id), ..self.persona(u, self.nuevos(&c.id), self.canal.as_ref() == Some(&c.id), None) }));
+            l.extend(dms.iter().map(|(c, u, m)| {
+                let dice = |m: &Ultimo| if m.user_id == self.yo.id { format!("Tú: {}", m.resumen()) } else if u.is_empty() { format!("{}: {}", self.nombre(&m.user_id), m.resumen()) } else { m.resumen() };
+                let base = if u.is_empty() { self.fila_grupo(c) } else { self.persona(u, 0, false, None) };
+                Fila { previa: m.map_or(String::new(), dice).into(), cuando: m.map_or(String::new(), |m| m.cuando()).into(), apagada: self.callado(&c.id), nuevos: self.nuevos(&c.id), activo: self.canal.as_ref() == Some(&c.id), ..base }
+            }));
             let mut resto: Vec<Fila> = resto.into_iter().map(|u| self.persona(u, 0, self.dm(u).is_some_and(|c| self.canal.as_ref() == Some(&c.id)), None)).collect();
             resto.sort_by_key(|f| (!f.viva, f.texto.to_lowercase()));
             if !resto.is_empty() {
@@ -575,7 +638,18 @@ impl App {
             } else if dms.is_empty() {
                 l.push(fila("titulo", "", "Añade amigos con el botón +"));
             }
+            if let Some(g) = self.grupo_abierto() {
+                for viva in [true, false] {
+                    let mut v: Vec<Fila> = self.del_grupo(&g.id).into_iter().filter(|u| self.linea.contains_key(*u) == viva).map(|u| Fila { corona: g.owner.as_deref() == Some(u), apagada: !viva, ..self.persona(u, 0, false, None) }).collect();
+                    if !v.is_empty() {
+                        v.sort_by_key(|f| f.texto.to_lowercase());
+                        gente.push(fila("titulo", "", &format!("{} — {}", if viva { "En línea" } else { "Desconectados" }, v.len())));
+                        gente.append(&mut v);
+                    }
+                }
+            }
         }
+        let en_grupo = self.grupo_abierto().is_some();
         let titulo = self.detalle.as_ref().map_or("Amigos".to_string(), |d| d.s.name.clone());
         let (en, dm) = (self.detalle.is_some(), por.get("").map_or(0, |x| x.0));
         let (yo, tono) = (self.yo.nombre().to_string(), color(&self.yo.color));
@@ -608,6 +682,7 @@ impl App {
             d.set_miembros(ModelRc::new(VecModel::from(gente)));
             d.set_titulo_lista(titulo.into());
             d.set_en_servidor(en);
+            d.set_en_grupo(en_grupo);
             d.set_en_amigos(!en);
             d.set_nuevos_amigos(dm);
             d.set_yo(yo.into());
@@ -655,6 +730,7 @@ impl App {
                 }
                 Ok(())
             }
+            None if c.es_grupo() => if self.del_grupo(&c.id).contains(&self.yo.id.as_str()) { Ok(()) } else { Err("Ya no estás en este grupo".into()) },
             None => {
                 let amigo = self.amistades.iter().any(|a| a.accepted && [&c.dm_a, &c.dm_b].iter().any(|x| x.as_deref() == Some(a.otro(&self.yo.id))));
                 if amigo { Ok(()) } else { Err("Ya no sois amigos: no podéis escribiros".into()) }
@@ -664,6 +740,11 @@ impl App {
     pub fn titulo(&self, c: &Canal) -> String {
         match &c.server_id {
             Some(_) => c.nombre().into(),
+            None if !c.title.is_empty() => c.title.clone(),
+            None if c.es_grupo() => {
+                let l: Vec<String> = self.del_grupo(&c.id).into_iter().filter(|u| *u != self.yo.id).map(|u| self.nombre(u)).collect();
+                if l.is_empty() { "Grupo vacío".into() } else { l.join(", ") }
+            }
             None => self.nombre(if c.dm_a.as_ref() == Some(&self.yo.id) { c.dm_b.as_deref() } else { c.dm_a.as_deref() }.unwrap_or("")),
         }
     }
@@ -672,9 +753,10 @@ impl App {
         self.pedir_vistas();
         self.silencio = self.silenciado();
         let c = self.canal.as_ref().and_then(|c| self.canales.get(c));
-        let (id, titulo, tema, icono) = c.map_or(Default::default(), |c| (c.id.clone(), self.titulo(c), c.topic.clone(), if c.server_id.is_some() { c.icono() } else { "amigos" }));
+        let (id, titulo, tema, icono) = c.map_or(Default::default(), |c| (c.id.clone(), self.titulo(c), if c.es_grupo() { format!("{} miembros", self.del_grupo(&c.id).len()) } else { c.topic.clone() }, if c.server_id.is_some() { c.icono() } else { "amigos" }));
         let llamable = c.is_some_and(|c| c.server_id.is_some()) || self.puede_escribir().is_ok();
-        let cara_chat = c.filter(|c| c.server_id.is_none()).map(|c| if c.dm_a.as_ref() == Some(&self.yo.id) { &c.dm_b } else { &c.dm_a }).and_then(|u| u.as_deref()).map(|u| self.persona(u, 0, false, None)).unwrap_or_default();
+        let en_grupo = c.filter(|c| c.es_grupo());
+        let cara_chat = if let Some(g) = en_grupo { self.fila_grupo(g) } else { c.filter(|c| c.server_id.is_none()).map(|c| if c.dm_a.as_ref() == Some(&self.yo.id) { &c.dm_b } else { &c.dm_a }).and_then(|u| u.as_deref()).map(|u| self.persona(u, 0, false, None)).unwrap_or_default() };
         let cargando = self.cargando && self.mensajes.is_empty();
         let (principio, modera) = (c.is_some() && !self.hay_mas && !cargando, self.detalle.as_ref().is_some_and(|d| d.puede("messages")));
         let hoy = chrono::Local::now().date_naive();
@@ -705,12 +787,12 @@ impl App {
             fotos.push((foto, vista.and_then(|v| v.foto)));
             let archivo = m.file_name.as_ref().filter(|_| !tapado).map_or(String::new(), |n| format!("{}{n} · {}", if !m.es_nota() { "" } else if self.sonando.is_some_and(|s| s.0 == m.id) { "⏹ " } else { "▶ " }, archivos::tamano(m.file_size.unwrap_or(0))));
             let quien = |u: &str| if m.everyone && es_todos(u) { Some(("todos".into(), u.to_string())) } else { self.perfiles.values().find(|p| p.username == u).map(|p| (p.id.clone(), p.nombre().to_string())) };
-            let cola = if m.edited_at.is_some() { " <font color=\"#8b91b3\">\\(editado\\)</font>" } else { "" };
+            let cola = if m.edited_at.is_some() { crate::texto::EDITADO } else { "" };
             let oculto = t.matches("||").count() > 1;
             let enorme = m.edited_at.is_none() && enorme(&t);
             let tinta = self.aspecto.tema.acento2.clone();
             let ricos = rico(&t, false, &quien, &tinta, cola);
-            let visto = if oculto { rico(&t, true, &quien, &tinta, cola) } else { ricos.clone() };
+            let visto = if oculto && !cfg!(web) { rico(&t, true, &quien, &tinta, cola) } else { ricos.clone() };
             if m.edited_at.is_some() {
                 t += " (editado)";
             }
@@ -756,9 +838,10 @@ impl App {
             Err(e) => (false, e),
         };
         let silenciado = self.callado(&id);
-        let todos = self.detalle.as_ref().filter(|d| d.s.everyone_open || d.puede("messages")).map(|_| Fila { tipo: "persona".into(), texto: "Avisar a todo el canal".into(), detalle: "todos".into(), icono: "@".into(), color: color(&self.aspecto.tema.acento), viva: true, ..Default::default() });
+        let todos = (en_grupo.is_some() || self.detalle.as_ref().is_some_and(|d| d.s.everyone_open || d.puede("messages"))).then(|| Fila { tipo: "persona".into(), texto: if en_grupo.is_some() { "Avisar a todo el grupo" } else { "Avisar a todo el canal" }.into(), detalle: "todos".into(), icono: "@".into(), color: color(&self.aspecto.tema.acento), viva: true, ..Default::default() });
         let gente: Vec<Fila> = match (&self.detalle, c) {
             (Some(d), _) => d.miembros.iter().map(|m| m.user_id.as_str()).collect(),
+            (None, Some(c)) if c.es_grupo() => self.del_grupo(&c.id),
             (None, Some(c)) => [&c.dm_a, &c.dm_b].into_iter().flatten().map(|u| u.as_str()).collect(),
             _ => vec![],
         }.into_iter().filter(|u| *u != self.yo.id).filter_map(|u| Some(Fila { detalle: self.perfiles.get(u)?.username.as_str().into(), ..self.persona(u, 0, false, None) })).chain(todos).collect();
@@ -835,8 +918,10 @@ impl App {
     async fn abrir_seccion(&mut self, s: &str) -> Res<()> {
         match s {
             "Mi perfil" => self.mi_perfil(),
+            "Cuenta" => return self.cuenta().await,
+            "Privacidad" => return self.privacidad().await,
             "Apariencia" => {
-                *self.seccion.lock().unwrap() = MIOS[1];
+                *self.seccion.lock().unwrap() = "Apariencia";
                 self.personalizar();
             }
             "Voz y micrófono" => return self.ajustes_voz().await,
@@ -850,9 +935,79 @@ impl App {
         Ok(())
     }
     fn ajustes_avisos(&self) {
-        self.mios("Sonidos y avisos", vec![c("titulo", "", "Sonidos"), lista("estilo", "Estilo", &ESTILOS, &self.guardado.sonido.estilo.as_str()), lista("fuerza", "Volumen", &VOLUMEN, &self.guardado.sonido.volumen),
-            con(casilla("mensajes", "Sonar al recibir mensajes", !self.guardado.sin_sonido), "Las llamadas suenan siempre."),
+        let mut l = vec![c("titulo", "", "Sonidos"), lista("estilo", "Estilo", &ESTILOS, &self.guardado.sonido.estilo.as_str()), lista("fuerza", "Volumen", &VOLUMEN, &self.guardado.sonido.volumen),
+            con(casilla("mensajes", "Sonar al recibir mensajes", !self.guardado.sin_sonido), "Las llamadas suenan siempre.")];
+        l.extend(SUELTOS.iter().map(|(k, t)| casilla(format!("s:{k}"), *t, !self.guardado.callados.contains(*k))));
+        l.extend([c("titulo", "", "Avisos"), con(casilla("ver-texto", "Enseñar lo que dice el mensaje", !self.guardado.sin_texto), "Si lo quitas, el aviso solo cuenta quién te ha escrito."),
             c("titulo", "", "Al encender"), con(casilla("solo", sistema::AL_ARRANCAR, sistema::arranca_solo()), sistema::COMO_CERRAR), c("boton", "avisos-guardar", "Guardar y escuchar")]);
+        self.mios("Sonidos y avisos", l);
+    }
+    fn guia(&self, n: usize) {
+        let (titulo, l, (a, t)) = &GUIA[n.min(GUIA.len() - 1)];
+        let mut v = vec![];
+        for (a, b) in *l {
+            v.extend([c("titulo", "", *a), c("nota", "", *b)]);
+        }
+        v.push(c("flojo", *a, *t));
+        let sigue = if n + 1 < GUIA.len() { (format!("guia:{}", n + 1), "Siguiente") } else { ("guia:fin".into(), "Empezar") };
+        v.push(parejas(&if n == 0 { vec![sigue, ("guia:fin".into(), "Saltar")] } else { vec![sigue, (format!("guia:{}", n - 1), "Atrás")] }, true));
+        self.dialogo(&format!("{titulo} · {} de {}", n + 1, GUIA.len()), vec![], 0, v);
+    }
+    async fn cuenta(&mut self) -> Res<()> {
+        let s = self.api.rpc("my_sessions", json!({})).await?;
+        let mut l = vec![c("titulo", "", "Tu usuario"), fila(format!("copiar-usuario:{}", self.yo.id), format!("@{}", self.yo.username), "Púlsalo para copiarlo y dárselo a tus amigos", &["arroba"]), fila("guia:0", "Cómo usar Respawn", "Una guía corta, paso a paso", &["estrella"]),
+            c("titulo", "", "Contraseña"), secreto("clave", "La de ahora"), secreto("nueva", "La nueva (8 caracteres o más)"), c("boton", "clave-guardar", "Cambiar la contraseña"), c("titulo", "", "Dónde tienes la sesión abierta")];
+        for x in s.as_array().into_iter().flatten() {
+            let mia = x["mine"] == true;
+            let cuando = if mia { "Este aparato".into() } else { fecha(x["used_at"].as_str().or(x["created_at"].as_str()).unwrap_or("")).format("Usado el %d/%m/%Y a las %H:%M · Pulsa para cerrarla").to_string() };
+            l.push(fila(if mia { String::new() } else { format!("sesion-cerrar:{}", x["id"].as_str().unwrap_or("")) }, aparato(x["agent"].as_str().unwrap_or("")), &cuando, &["ventana"]));
+        }
+        l.extend([c("flojo", "sesiones-cerrar", "Cerrar todas las demás"), c("titulo", "", "Borrar la cuenta"), c("nota", "", "Se borran tu perfil, tus mensajes y los servidores que sean tuyos."), c("peligro", "abrir:borrar-cuenta", "Eliminar mi cuenta")]);
+        self.mios("Cuenta", l);
+        Ok(())
+    }
+    async fn privacidad(&mut self) -> Res<()> {
+        let p: Vec<Value> = self.api.leer("privacy", &[]).await?;
+        self.traer_perfiles(self.bloqueados.iter().cloned().collect::<Vec<_>>()).await?;
+        let (quien, grupos) = p.first().map_or(("todos", true), |x| (x["requests"].as_str().unwrap_or("todos"), x["groups"] != false));
+        let mut l = vec![c("titulo", "", "Amigos y grupos"), lista("quien", "Quién puede mandarte solicitudes de amistad", &QUIEN, &quien), con(casilla("grupos", "Mis amigos pueden meterme en grupos", grupos), "Si lo quitas, solo estarás en los que crees tú."), c("boton", "privacidad-guardar", "Guardar cambios"),
+            c("titulo", "", format!("Bloqueados — {}", self.bloqueados.len()))];
+        if self.bloqueados.is_empty() {
+            l.push(c("nota", "", "No has bloqueado a nadie. Quien bloquees no podrá escribirte ni llamarte."));
+        }
+        let mut b: Vec<&String> = self.bloqueados.iter().collect();
+        b.sort_by_key(|u| self.nombre(u).to_lowercase());
+        l.extend(b.into_iter().map(|u| self.persona_fila(format!("desbloquear:{u}"), u, "Pulsa para desbloquear")));
+        self.mios("Privacidad", l);
+        Ok(())
+    }
+    fn elegir_amigos(&self, grupo: Option<&str>) {
+        let dentro = grupo.map_or(vec![], |g| self.del_grupo(g));
+        let mut a: Vec<(String, &str)> = self.amistades.iter().filter(|a| a.accepted).map(|a| a.otro(&self.yo.id)).filter(|u| !dentro.contains(u)).map(|u| (self.nombre(u), u)).collect();
+        a.sort_by_key(|x| x.0.to_lowercase());
+        let mut l = if grupo.is_none() { vec![texto("titulo", "Nombre del grupo (puedes dejarlo vacío)", "")] } else { vec![] };
+        if a.is_empty() {
+            l.extend([c("nota", "", if grupo.is_none() { "Primero añade a algún amigo." } else { "Todos tus amigos están ya en el grupo." }), c("boton", "abrir:amigo", "Añadir amigo")]);
+        } else {
+            l.push(c("nota", "", format!("Elige a quién meter. Caben {} más.", 10 - dentro.len().max(1).min(10))));
+            l.extend(a.into_iter().map(|(n, u)| casilla(format!("g:{u}"), n, false)));
+            l.push(c("boton", grupo.map_or("grupo-crear".into(), |g| format!("grupo-anadir:{g}")), if grupo.is_none() { "Crear grupo" } else { "Añadir al grupo" }));
+        }
+        self.dialogo(if grupo.is_none() { "Grupo nuevo" } else { "Añadir gente" }, vec![], 0, l);
+    }
+    fn ver_grupo(&mut self, id: &str) {
+        let Some(g) = self.canales.get(id).filter(|g| g.es_grupo()) else { return };
+        let (gente, t) = (self.del_grupo(id), &self.aspecto.tema);
+        let mut fotos = vec![("foto-elegir:grupo", "Cambiar imagen")];
+        if g.icon_path.is_some() {
+            fotos.push(("foto-quitar:grupo", "Quitar imagen"));
+        }
+        let mut l = vec![C("cara".into(), "".into(), letra(&self.titulo(g)), g.icon_path.clone().unwrap_or_default(), false, vec!["".into(), t.panel.clone(), t.acento2.clone(), "ninguno".into(), "".into()], 0), par(&fotos),
+            texto("titulo", "Nombre del grupo", &g.title), c("boton", format!("grupo-guardar:{id}"), "Guardar el nombre"), c("titulo", "", format!("Miembros — {}", gente.len()))];
+        l.extend(gente.iter().map(|u| self.persona_fila(format!("miembro:{u}"), u, if g.owner.as_deref() == Some(*u) { "👑 Lleva el grupo" } else { "" })));
+        l.extend([c("flojo", format!("grupo-mas:{id}"), "Añadir gente"), parejas(&[(format!("confirmar:grupo-salir:{id}"), "Salir del grupo"), (format!("confirmar:grupo-salir:{id}:callado"), "Salir sin avisar")], false)]);
+        self.grupo = id.into();
+        self.dialogo("Grupo", vec![], 0, l);
     }
     pub fn cerrar_dialogo(&self) {
         self.ui(|d| d.set_dialogo(false));
@@ -1052,11 +1207,17 @@ impl App {
         C("cara".into(), id.into(), letra(p.nombre()), p.cara().into(), false, vec![p.portada().into(), p.banner_color.clone(), p.color.clone(), p.frame.clone(), if id.is_empty() { self.linea.get(&p.id).map_or("no", |v| &v.estado).into() } else { String::new() }], 0)
     }
     async fn ver_ficha(&mut self, u: &str) -> Res<()> {
-        if !self.perfiles.is_empty() {
-            let p: Vec<Perfil> = self.api.leer("profiles", &[("id", &format!("eq.{u}"))]).await?;
-            self.perfiles.extend(p.into_iter().map(|p| (p.id.clone(), p)));
-        }
-        self.ficha(u);
+        let (igual, de) = (format!("eq.{u}"), format!("eq.{u}"));
+        let (por_id, sobre, suyos) = ([("id", igual.as_str())], [("about", igual.as_str())], [("user_id", de.as_str()), ("select", "server_id")]);
+        let otro = u != self.yo.id;
+        let (p, nota, comunes, servidores) = tokio::join!(self.api.leer::<Perfil>("profiles", &por_id), async { if otro { self.api.leer::<Value>("notes", &sobre).await } else { Ok(vec![]) } },
+            async { if otro { self.api.rpc("in_common", json!({"u": u})).await } else { Ok(Value::Null) } }, async { if otro { self.api.leer::<Value>("members", &suyos).await } else { Ok(vec![]) } });
+        self.conocer(p?);
+        let nota = nota.ok().and_then(|n| Some(n.first()?["content"].as_str()?.to_string())).unwrap_or_default();
+        let amigos: Vec<String> = comunes.ok().and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default();
+        let _ = self.traer_perfiles(amigos.clone()).await;
+        let servidores: Vec<String> = servidores.unwrap_or_default().iter().filter_map(|x| self.servidores.iter().find(|s| x["server_id"] == s.id.as_str()).map(|s| s.name.clone())).collect();
+        self.ficha(u, &nota, &amigos.iter().map(|a| self.nombre(a)).collect::<Vec<_>>(), &servidores);
         Ok(())
     }
     fn persona_fila(&self, id: String, u: &str, detalle: &str) -> C {
@@ -1085,13 +1246,19 @@ impl App {
             None => None,
             Some(p) => {
                 self.avisar("Subiendo la imagen…");
-                let (e, b) = tokio::task::spawn_blocking(move || caras::preparar(&p, w, h, encuadre)).await.map_err(|_| Fallo("No se pudo leer esa imagen".into()))??;
+                let (e, b) = caras::lista(p, w, h, encuadre).await?;
                 let r = format!("{}/{que}-{}.{e}", self.yo.id, chrono::Utc::now().timestamp_millis());
                 self.api.subir("perfiles", &r, &format!("image/{e}"), b).await?;
                 Some(r)
             }
         };
-        let vieja = if servidor {
+        let vieja = if que == "grupo" {
+            let Some(g) = self.canales.get(&self.grupo).cloned() else { return Ok(()) };
+            self.api.rpc("edit_group", json!({"g": g.id, "title": g.title, "icon": ruta})).await?;
+            self.recargar().await?;
+            self.ver_grupo(&g.id);
+            g.icon_path
+        } else if servidor {
             let Some(d) = &self.detalle else { return Ok(()) };
             let (id, v) = (d.s.id.clone(), d.s.icon_path.clone());
             let _: Vec<Value> = self.api.cambiar("servers", &[("id", &format!("eq.{id}"))], json!({"icon_path": ruta})).await?;
@@ -1144,67 +1311,99 @@ impl App {
     fn tocar_nota(&self, id: i64, desde: f32) {
         let Some(m) = self.mensajes.iter().find(|m| m.id == id) else { return };
         let (api, bus, r) = (self.api.clone(), self.bus.clone(), m.file_path.clone().unwrap_or_default());
-        tokio::spawn(async move {
+        lanzar(async move {
             match api.bajar("archivos", &r, 15 << 20).await {
                 Ok(b) => {
-                    let x = tokio::task::spawn_blocking(move || voz::notas::leer(&b)).await.ok().flatten();
+                    let x = oido::leer(b).await;
                     bus.enviar(Accion::Nota(id, desde, x));
                 }
                 Err(e) => bus.enviar(Accion::Aviso(e.0)),
             }
         });
     }
-    fn ficha(&self, u: &str) {
+    fn ficha(&self, u: &str, nota: &str, amigos: &[String], servidores: &[String]) {
         let Some(p) = self.perfiles.get(u) else { return };
-        let mut l = vec![self.retrato(p, ""), C("ficha".into(), "".into(), p.nombre().into(), format!("@{}", p.username), false, vec![p.bio.clone(), p.color.clone()], 0)];
-        if u != self.yo.id && self.llamada.is_some() {
+        let otro = u != self.yo.id;
+        let amistad = self.amistades.iter().find(|a| a.otro(&self.yo.id) == u);
+        let lema = self.linea.get(u).map(|v| v.lema()).filter(|l| !l.is_empty()).map_or(String::new(), |l| format!(" · {l}"));
+        let mut l = vec![self.retrato(p, ""), C("ficha".into(), "".into(), p.nombre().into(), format!("@{}{lema}", p.username), false, vec![p.bio.clone(), p.color.clone()], 0)];
+        if otro && !self.bloqueados.contains(u) {
+            match amistad {
+                Some(a) if a.accepted => l.extend([texto("rapido", &format!("Mensaje para {}", p.nombre()), ""), parejas(&[(format!("rapido:{u}"), "Enviar"), (format!("dm:{u}"), "Abrir el chat"), (format!("llamar:{u}"), "Llamar")], true)]),
+                Some(a) if a.addressee == self.yo.id => l.extend([c("boton", format!("aceptar:{}", a.id), "Aceptar solicitud"), c("flojo", format!("quitar:{}", a.id), "Rechazar")]),
+                Some(a) => l.push(c("flojo", format!("quitar:{}", a.id), "Cancelar solicitud")),
+                None if !p.is_bot => l.push(c("boton", format!("pedir:{u}"), "Añadir amigo")),
+                None => {}
+            }
+        }
+        if otro && self.en_mi_llamada(u) {
             let mut b = barra("volumen", "Volumen en las llamadas (%)", 0, 400, self.guardado.volumenes.get(u).copied().unwrap_or(100));
             (b.4, b.5) = (true, vec![format!("volumen:{u}")]);
             l.push(b);
         }
-        if u != self.yo.id && self.canal.is_some() && self.puede_escribir().is_ok() {
-            l.push(c("flojo", format!("mencionar:{u}"), format!("Mencionar a {}", p.nombre())));
+        let del = |t: &str| fecha(t).format("%d/%m/%Y").to_string();
+        let junta = |n: usize, uno: &str, varios: &str, v: &[String]| format!("{n} {}: {}{}", if n == 1 { uno } else { varios }, v.iter().take(6).cloned().collect::<Vec<_>>().join(", "), if n > 6 { "…" } else { "" });
+        let mut datos = vec![];
+        if !p.created_at.is_empty() && !p.is_bot {
+            datos.push(format!("En Respawn desde el {}", del(&p.created_at)));
         }
-        if u != self.yo.id {
-            if self.bloqueados.contains(u) {
-                l.push(c("flojo", format!("desbloquear:{u}"), "Desbloquear"));
-            } else {
-                match self.amistades.iter().find(|a| a.otro(&self.yo.id) == u) {
-                    None => l.push(c("boton", format!("pedir:{u}"), "Añadir amigo")),
-                    Some(a) if a.accepted => {
-                        l.push(C("par".into(), "".into(), "".into(), "".into(), false, [format!("dm:{u}"), "Enviar mensaje".into(), format!("confirmar:quitar:{}", a.id), "Quitar amigo".into()].into(), 0));
-                        l.push(c("flojo", format!("llamar:{u}"), "Llamar"));
-                    }
-                    Some(a) if a.addressee == self.yo.id => {
-                        l.push(c("boton", format!("aceptar:{}", a.id), "Aceptar solicitud"));
-                        l.push(c("flojo", format!("quitar:{}", a.id), "Rechazar"));
-                    }
-                    Some(a) => l.push(c("flojo", format!("quitar:{}", a.id), "Cancelar solicitud")),
-                }
-                l.push(c("flojo", format!("confirmar:bloquear:{u}"), "Bloquear"));
-            }
+        if let Some(s) = amistad.filter(|a| a.accepted).and_then(|a| a.since.as_ref()) {
+            datos.push(format!("Sois amigos desde el {}", del(s)));
+        }
+        let rangos: Vec<String> = self.detalle.iter().flat_map(|d| d.roles_de(u)).map(|r| r.name.clone()).collect();
+        if !rangos.is_empty() {
+            datos.push(junta(rangos.len(), "rango", "rangos", &rangos));
+        }
+        if !servidores.is_empty() {
+            datos.push(junta(servidores.len(), "servidor en común", "servidores en común", servidores));
+        }
+        if !amigos.is_empty() {
+            datos.push(junta(amigos.len(), "amigo en común", "amigos en común", amigos));
+        }
+        if !datos.is_empty() {
+            l.push(c("titulo", "", "Sobre su cuenta"));
+            l.extend(datos.into_iter().map(|d| c("nota", "", d)));
+        }
+        if otro {
+            l.extend([texto("apunte", "Nota (solo la ves tú)", nota), c("flojo", format!("apunte-guardar:{u}"), "Guardar la nota")]);
         }
         if let Some(d) = self.detalle.as_ref().filter(|d| d.miembros.iter().any(|m| m.user_id == u)) {
-            let debajo = u != self.yo.id && d.rango(u) < d.rango(&d.yo);
+            let debajo = otro && d.rango(u) < d.rango(&d.yo);
             let suyos: Vec<&Rol> = d.roles.iter().filter(|r| d.puede("roles") && r.position < d.rango(&d.yo)).collect();
             if !suyos.is_empty() {
                 l.push(c("titulo", "", "Rangos"));
                 l.extend(suyos.iter().map(|r| casilla(format!("r:{}", r.id), &r.name, d.roles_de(u).any(|x| x.id == r.id))));
                 l.push(c("boton", format!("rangos:{u}"), "Guardar rangos"));
             }
-            if debajo && d.puede("mute") {
+            let (calla, echa, veta) = (debajo && d.puede("mute"), debajo && d.puede("kick"), debajo && d.puede("ban"));
+            if calla || echa || veta {
                 l.push(c("titulo", "", "Moderar"));
-                l.push(c("flojo", format!("silenciar:10:{u}"), "Silenciar 10 minutos"));
-                l.push(c("flojo", format!("silenciar:60:{u}"), "Silenciar 1 hora"));
-                l.push(c("flojo", format!("silenciar:1440:{u}"), "Silenciar 1 día"));
-                l.push(c("flojo", format!("silenciar:0:{u}"), "Quitar silencio"));
             }
-            if debajo && d.puede("kick") {
+            if calla {
+                l.extend([parejas(&[(format!("silenciar:10:{u}"), "Silenciar 10 min"), (format!("silenciar:60:{u}"), "1 hora"), (format!("silenciar:1440:{u}"), "1 día")], false), c("flojo", format!("silenciar:0:{u}"), "Quitar silencio")]);
+            }
+            if echa {
                 l.push(c("peligro", format!("confirmar:expulsar:{u}"), "Expulsar"));
             }
-            if debajo && d.puede("ban") {
+            if veta {
                 l.push(c("peligro", format!("confirmar:banear:{u}"), "Banear"));
             }
+        }
+        if let Some(g) = self.grupo_abierto().filter(|g| otro && g.owner.as_ref() == Some(&self.yo.id) && self.del_grupo(&g.id).contains(&u)) {
+            l.extend([c("titulo", "", "En este grupo"), parejas(&[(format!("confirmar:grupo-sacar:{}:{u}", g.id), "Sacar del grupo"), (format!("confirmar:grupo-dar:{}:{u}", g.id), "Dejar a su cargo")], false)]);
+        }
+        if otro {
+            l.push(c("titulo", "", "Más"));
+            let mut mas = vec![(format!("copiar-usuario:{u}"), "Copiar su usuario")];
+            if self.canal.is_some() && self.puede_escribir().is_ok() {
+                mas.push((format!("mencionar:{u}"), "Mencionar"));
+            }
+            l.push(parejas(&mas, false));
+            let mut mal = vec![if self.bloqueados.contains(u) { (format!("desbloquear:{u}"), "Desbloquear") } else { (format!("confirmar:bloquear:{u}"), "Bloquear") }];
+            if let Some(a) = amistad.filter(|a| a.accepted) {
+                mal.push((format!("confirmar:quitar:{}", a.id), "Quitar amigo"));
+            }
+            l.push(parejas(&mal, false));
         }
         self.dialogo(if self.detalle.is_some() { "Miembro" } else { "Perfil" }, vec![], 0, l);
     }
@@ -1243,6 +1442,8 @@ impl App {
                         c("nota", "", "La imagen nunca supera la resolución de tu monitor. Más calidad gasta más procesador y más subida por cada persona que te vea; si no llega, bajan solos los fotogramas."), c("boton", "compartir", "Compartir mi pantalla")]),
                     "avisos" => self.ajustes_avisos(),
                     "ir" => self.saltador(),
+                    "grupo" => self.elegir_amigos(None),
+                    "borrar-cuenta" => self.dialogo("Eliminar mi cuenta", vec![], 0, vec![c("nota", "", "Se borra todo y no se puede recuperar: tu perfil, tus mensajes, tus archivos y los servidores que sean tuyos."), secreto("clave", "Escribe tu contraseña"), c("peligro", "cuenta-borrar", "Eliminar para siempre"), c("flojo", "ajustes:Cuenta", "No, volver")]),
                     "chat" => {
                         if self.canal.is_some() {
                             self.ui(|d| {
@@ -1264,6 +1465,89 @@ impl App {
                     "invitar" => self.dialogo("Invitar", vec![], 0, vec![lista("caduca", "Caduca en", &CADUCA, &168), lista("usos", "Usos", &USOS, &0), c("boton", "invitar", "Crear enlace y copiarlo")]),
                     _ => self.mi_perfil(),
                 }
+                return Ok(());
+            }
+            "guia" => return Ok(match x.parse() {
+                Ok(n) => self.guia(n),
+                Err(_) => self.cerrar_dialogo(),
+            }),
+            "grupo" => return Ok(self.ver_grupo(x)),
+            "grupo-mas" => return Ok(self.elegir_amigos(Some(x))),
+            "grupo-crear" | "grupo-anadir" => {
+                let gente: Vec<&str> = v.iter().filter(|x| x.1 == "1").filter_map(|x| x.0.strip_prefix("g:")).collect();
+                if orden == "grupo-crear" {
+                    let g = self.api.rpc("create_group", json!({"people": gente, "title": valor(v, "titulo")})).await?;
+                    self.indice().await?;
+                    self.cerrar_dialogo();
+                    return self.ir(g.as_str().unwrap_or_default()).await;
+                }
+                self.api.rpc("add_to_group", json!({"g": x, "people": gente})).await?;
+            }
+            "grupo-guardar" => {
+                let icono = self.canales.get(x).and_then(|c| c.icon_path.clone());
+                self.api.rpc("edit_group", json!({"g": x, "title": valor(v, "titulo"), "icon": icono})).await?;
+            }
+            "grupo-salir" => {
+                let (g, como) = x.split_once(':').unwrap_or((x, ""));
+                self.api.rpc("leave_group", json!({"g": g, "quiet": como == "callado"})).await?;
+            }
+            "grupo-sacar" | "grupo-dar" => {
+                let (g, u) = x.split_once(':').unwrap_or_default();
+                self.api.rpc(if orden == "grupo-dar" { "give_group" } else { "kick_from_group" }, json!({"g": g, "u": u})).await?;
+            }
+            "rapido" => {
+                let t = self.con_menciones(valor(v, "rapido"));
+                self.cerrar_dialogo();
+                self.hablar(x).await?;
+                if let Some(c) = self.canal.clone().filter(|_| !t.is_empty()) {
+                    self.mandar(c, "", &t);
+                }
+                return Ok(());
+            }
+            "apunte-guardar" => {
+                let (t, sobre) = (valor(v, "apunte"), [("about", igual.as_str())]);
+                if t.is_empty() {
+                    self.api.borrar("notes", &sobre).await?;
+                } else if self.api.cambiar::<Value>("notes", &sobre, json!({"content": t})).await?.is_empty() {
+                    self.api.crear("notes", json!({"about": x, "content": t})).await.map(nada)?;
+                }
+                return Ok(self.avisar("Nota guardada"));
+            }
+            "privacidad-guardar" => {
+                let (f, mio) = (json!({"requests": elegido(&QUIEN, v, "quien"), "groups": marcado(v, "grupos")}), format!("eq.{}", self.yo.id));
+                if self.api.cambiar::<Value>("privacy", &[("user_id", &mio)], f.clone()).await?.is_empty() {
+                    self.api.crear("privacy", f).await.map(nada)?;
+                }
+            }
+            "clave-guardar" => {
+                if valor(v, "nueva").chars().count() < 8 {
+                    return Err(Fallo("La contraseña nueva tiene que tener 8 caracteres o más".into()));
+                }
+                self.api.cambiar_clave(valor(v, "clave"), valor(v, "nueva")).await?;
+                self.cuenta().await?;
+                return Ok(self.avisar("Contraseña cambiada"));
+            }
+            "sesion-cerrar" => {
+                self.api.rpc("end_session", json!({"s": x})).await?;
+                self.cuenta().await?;
+                return Ok(self.avisar("Sesión cerrada"));
+            }
+            "sesiones-cerrar" => {
+                let l = self.api.rpc("my_sessions", json!({})).await?;
+                for s in l.as_array().into_iter().flatten().filter(|s| s["mine"] != true) {
+                    self.api.rpc("end_session", json!({"s": s["id"]})).await?;
+                }
+                self.cuenta().await?;
+                return Ok(self.avisar("Las demás sesiones están cerradas"));
+            }
+            "cuenta-borrar" => {
+                self.api.comprobar_clave(valor(v, "clave")).await?;
+                let fotos: Vec<String> = [&self.yo.avatar_path, &self.yo.banner_path].into_iter().flatten().cloned().collect();
+                if !fotos.is_empty() {
+                    let _ = self.api.quitar_archivos("perfiles", &fotos.iter().map(|x| x.as_str()).collect::<Vec<_>>()).await;
+                }
+                self.api.rpc("delete_account", json!({"password": valor(v, "clave")})).await?;
+                self.bus.enviar(Accion::Pulsar("salir".into(), Valores::new()));
                 return Ok(());
             }
             "canal" => return Ok(self.editar_canal(x)),
@@ -1379,11 +1663,15 @@ impl App {
             }
             "captura" => {
                 let bus = self.bus.clone();
-                let esconder = |bus: &Bus, si: bool| drop(bus.ventana.upgrade_in_event_loop(move |v| v.window().set_minimized(si && !cfg!(feature = "prueba"))));
+                let esconder = |bus: &Bus, si: bool| {
+                    let _ = bus.ventana.upgrade_in_event_loop(move |v| v.window().set_minimized(si && !cfg!(feature = "prueba")));
+                };
                 esconder(&bus, true);
-                tokio::spawn(async move {
-                    tokio::time::sleep(Duration::from_millis(350)).await;
-                    let f = tokio::task::spawn_blocking(archivos::captura).await.ok().flatten();
+                lanzar(async move {
+                    if !cfg!(web) {
+                        sleep(Duration::from_millis(350)).await;
+                    }
+                    let f = archivos::captura().await;
                     esconder(&bus, false);
                     bus.enviar(f.map_or(Accion::Aviso("No se pudo capturar la pantalla".into()), |p| Accion::Adjuntos(vec![p])));
                 });
@@ -1518,7 +1806,7 @@ impl App {
                     let p: Vec<Perfil> = self.api.leer("profiles", &[("username", &format!("eq.{n}"))]).await?;
                     p.into_iter().find(|p| p.id != self.yo.id).map(|p| p.id).ok_or_else(|| Fallo("No hay nadie con ese nombre de usuario".into()))?
                 };
-                self.api.crear("friendships", json!({"requester": self.yo.id, "addressee": u})).await.map(nada)?;
+                self.api.crear("friendships", json!({"requester": self.yo.id, "addressee": u})).await.map(nada).map_err(|e| if e.0.contains("No tienes permiso") { Fallo("Esa persona no acepta solicitudes".into()) } else { e })?;
                 self.avisar("Solicitud enviada");
             }
             "aceptar" => self.api.cambiar("friendships", &[("id", &igual)], json!({"accepted": true})).await.map(nada)?,
@@ -1540,16 +1828,21 @@ impl App {
                 return Ok(match x {
                     "portada" => self.elegir_archivo("Portada", &T, |p| Accion::Encuadrar("portada", p)),
                     "servidor" => self.elegir_archivo("Icono del servidor", &T, |p| Accion::Encuadrar("servidor", p)),
+                    "grupo" => self.elegir_archivo("Imagen del grupo", &T, |p| Accion::Encuadrar("grupo", p)),
                     _ => self.elegir_archivo("Foto de perfil", &T, |p| Accion::Encuadrar("avatar", p)),
                 });
             }
-            "foto-quitar" => return self.poner_retrato(if x == "portada" { "portada" } else if x == "servidor" { "servidor" } else { "avatar" }, None, (0.5, 0.5, 1.0)).await,
+            "foto-quitar" => return self.poner_retrato(match x { "portada" => "portada", "servidor" => "servidor", "grupo" => "grupo", _ => "avatar" }, None, (0.5, 0.5, 1.0)).await,
             "recorte-usar" => {
                 let Some((que, p)) = self.recorte.take() else { return Ok(()) };
                 let n = |k: &str, d: f32| valor(v, k).parse().unwrap_or(d);
                 return self.poner_retrato(que, Some(p), (n("rx", 0.5), n("ry", 0.5), n("rz", 1.0))).await;
             }
-            "abrir-perfil" => return Ok(if x == "servidor" { self.ajustes("General") } else { self.mi_perfil() }),
+            "abrir-perfil" => return Ok(match x {
+                "servidor" => self.ajustes("General"),
+                "grupo" => self.ver_grupo(&self.grupo.clone()),
+                _ => self.mi_perfil(),
+            }),
             "yo-guardar" => {
                 let f = json!({"display_name": valor(v, "mote"), "bio": valor(v, "bio"), "color": valor(v, "color"), "banner_color": valor(v, "portada"), "frame": elegido(&MARCOS, v, "marco"), "status": elegido(&ESTADOS, v, "estado")});
                 let p: Vec<Perfil> = self.api.cambiar("profiles", &[("id", &format!("eq.{}", self.yo.id))], f).await?;
@@ -1573,6 +1866,8 @@ impl App {
             "avisos-guardar" => {
                 sistema::arrancar_solo(marcado(v, "solo"));
                 self.guardado.sin_sonido = !marcado(v, "mensajes");
+                self.guardado.sin_texto = !marcado(v, "ver-texto");
+                self.guardado.callados = SUELTOS.iter().filter(|x| !marcado(v, &format!("s:{}", x.0))).map(|x| x.0.to_string()).collect();
                 self.guardado.sonido = Sonido { estilo: elegido(&ESTILOS, v, "estilo").into(), volumen: elegido(&VOLUMEN, v, "fuerza") };
                 self.guardar();
                 self.sonar("mensaje");
@@ -1600,11 +1895,13 @@ impl App {
                 self.probando = true;
                 self.avisar("Habla ahora: grabo 3 segundos…");
                 let bus = self.bus.clone();
-                tokio::spawn(async move {
+                lanzar(async move {
                     let g = voz::notas::Grabadora::empezar();
-                    tokio::time::sleep(Duration::from_secs(3)).await;
-                    let x = tokio::task::spawn_blocking(move || g.terminar().and_then(|b| voz::notas::leer(&b))).await.ok().flatten();
-                    bus.enviar(Accion::Probado(x));
+                    sleep(Duration::from_secs(3)).await;
+                    bus.enviar(Accion::Probado(match oido::terminar(g).await {
+                        Some(b) => oido::leer(b).await,
+                        None => None,
+                    }));
                 });
                 return Ok(());
             }
@@ -1612,10 +1909,10 @@ impl App {
                 self.guardado.pulsar = valor(v, "modo") == "1";
                 self.avisar("Pulsa la tecla que quieras usar (Esc para dejarla igual)");
                 let bus = self.bus.clone();
-                tokio::task::spawn_blocking(move || {
+                lanzar(async move {
                     let (fin, mut suelto) = (Instant::now() + Duration::from_secs(8), false);
                     while Instant::now() < fin {
-                        std::thread::sleep(Duration::from_millis(15));
+                        sleep(Duration::from_millis(15)).await;
                         // Los genéricos de Mayús, Ctrl y Alt van repetidos con los de cada lado.
                         let t = (3..=254).filter(|t| !(16..=18).contains(t)).find(|t| voz::pulsada(*t));
                         match t {
@@ -1699,6 +1996,7 @@ impl App {
                 t.fuente = elegido(&FUENTES, v, "fuente").into();
                 t.compacto = marcado(v, "compacto");
                 t.radio = valor(v, "radio").parse().unwrap_or(14.0);
+                t.tamano = valor(v, "tamano").parse().unwrap_or(15.0);
                 *t = t.clone().validar();
                 let f = &mut self.aspecto.fondo;
                 if f.imagen.is_some() {
@@ -1720,8 +2018,10 @@ impl App {
                 return Ok(self.poner_aspecto());
             }
             "fondo-colores" => {
-                if let Some(t) = self.aspecto.fondo.imagen.as_deref().and_then(|i| temas::de_imagen(i, &self.aspecto.tema)) {
-                    self.aspecto.tema = t;
+                if let Some(i) = self.aspecto.fondo.imagen.clone() {
+                    if let Some(t) = temas::de_imagen(&i, &self.aspecto.tema).await {
+                        self.aspecto.tema = t;
+                    }
                 }
                 return Ok(self.poner_aspecto());
             }
@@ -1752,7 +2052,7 @@ impl App {
                 if let Some((r, n)) = self.mensajes.iter().find(|m| m.id.to_string() == x).and_then(|m| Some((m.file_path.clone()?, m.file_name.clone().unwrap_or_default()))) {
                     let (api, bus) = (self.api.clone(), self.bus.clone());
                     self.avisar("Descargando…");
-                    tokio::spawn(async move {
+                    lanzar(async move {
                         let t = archivos::guardar(&api, &r, &n).await.map_or_else(|e| e.0, |n| format!("Guardado en Descargas: {n}"));
                         bus.enviar(Accion::Aviso(t));
                     });
@@ -1795,7 +2095,7 @@ impl App {
             _ => return Ok(()),
         }
         let s = *self.seccion.lock().unwrap();
-        let sigue = !s.is_empty() && matches!(orden, "yo-guardar" | "servidor-guardar" | "bot-guardar" | "bot-cambiar" | "bot-borrar" | "categoria-crear" | "categoria-guardar" | "categoria-borrar" | "canal-crear" | "canal-guardar" | "canal-borrar" | "rol-guardar" | "rol-borrar" | "desbanear");
+        let sigue = !s.is_empty() && matches!(orden, "yo-guardar" | "servidor-guardar" | "bot-guardar" | "bot-cambiar" | "bot-borrar" | "categoria-crear" | "categoria-guardar" | "categoria-borrar" | "canal-crear" | "canal-guardar" | "canal-borrar" | "rol-guardar" | "rol-borrar" | "desbanear" | "desbloquear" | "privacidad-guardar");
         if !sigue {
             self.cerrar_dialogo();
         }
@@ -1814,8 +2114,8 @@ impl App {
     }
     fn elegir_archivo(&self, titulo: &'static str, tipos: &'static [&'static str], que: fn(PathBuf) -> Accion) {
         let bus = self.bus.clone();
-        tokio::task::spawn_blocking(move || {
-            if let Some(p) = sistema::elegir(titulo, tipos, false).pop() {
+        lanzar(async move {
+            if let Some(p) = sistema::pedir_archivos(titulo, tipos, false).await.pop() {
                 bus.enviar(que(p));
             }
         });
@@ -1832,10 +2132,10 @@ impl App {
         l.push(C("temas".into(), "temas".into(), t.nombre.clone(), String::new(), false, listos.iter().flat_map(|t| [t.nombre.clone(), t.fondo.clone(), t.acento.clone(), t.acento2.clone(), t.texto.clone()]).collect(), 0));
         l.push(c("titulo", "", "Tus colores"));
         l.push(C("colores".into(), "colores".into(), "".into(), "".into(), false, COLORES.iter().flat_map(|(k, n)| [k.to_string(), n.to_string(), t.clone().color(k).clone()]).collect(), 0));
-        l.extend([c("titulo", "", "Estilo"), lista("fuente", "Letra", &FUENTES, &t.fuente.as_str()), viva(barra("radio", "Redondez", 0, 24, t.radio as u32)), casilla("compacto", "Mensajes compactos", t.compacto), c("boton", "tema-guardar", "Aplicar"),
+        l.extend([c("titulo", "", "Estilo"), lista("fuente", "Letra", &FUENTES, &t.fuente.as_str()), viva(barra("tamano", "Tamaño de los mensajes", 12, 24, t.tamano as u32)), viva(barra("radio", "Redondez", 0, 24, t.radio as u32)), casilla("compacto", "Mensajes compactos", t.compacto), c("boton", "tema-guardar", "Aplicar"),
             c("titulo", "", "Compartir"), c("flojo", "tema-exportar", "Guardar mi tema en Descargas"), c("flojo", "tema-instalar", "Instalar un .tema"), c("peligro", "confirmar:tema-original", "Volver al original")]);
-        if *self.seccion.lock().unwrap() == MIOS[1] {
-            return self.mios(MIOS[1], l);
+        if *self.seccion.lock().unwrap() == "Apariencia" {
+            return self.mios("Apariencia", l);
         }
         self.dialogo("Personalizar", vec![], 0, l);
     }
@@ -1854,6 +2154,7 @@ impl App {
         let amigo = |c: &Canal| if c.dm_a.as_ref() == Some(&self.yo.id) { c.dm_b.clone() } else { c.dm_a.clone() }.unwrap_or_default();
         let mut l: Vec<Fila> = self.canales.values().map(|c| match c.server_id.as_ref().and_then(|s| self.servidores.iter().find(|x| x.id == *s)) {
             Some(s) => Fila { tipo: "canal".into(), id: format!("ir:{}", c.id).into(), texto: c.nombre().into(), detalle: s.name.as_str().into(), icono: c.icono().into(), nuevos: self.nuevos(&c.id), ..Default::default() },
+            None if c.es_grupo() => Fila { tipo: "canal".into(), id: format!("ir:{}", c.id).into(), detalle: format!("{} miembros", self.del_grupo(&c.id).len()).into(), icono: "amigos".into(), nuevos: self.nuevos(&c.id), ..self.fila_grupo(c) },
             None => Fila { id: format!("ir:{}", c.id).into(), detalle: format!("@{}", self.perfiles.get(&amigo(c)).map_or("", |p| &p.username)).into(), ..self.persona(&amigo(c), self.nuevos(&c.id), false, None) },
         }).collect();
         l.extend(self.amistades.iter().filter(|a| a.accepted && self.dm(a.otro(&self.yo.id)).is_none()).map(|a| a.otro(&self.yo.id)).map(|u| Fila { id: format!("dm:{u}").into(), detalle: format!("@{}", self.perfiles.get(u).map_or("", |p| &p.username)).into(), ..self.persona(u, 0, false, None) }));
@@ -1862,7 +2163,7 @@ impl App {
         self.dialogo("Ir a un chat", vec![], 0, vec![c("saltador", "", "")]);
     }
     async fn ajustes_voz(&mut self) -> Res<()> {
-        let (m, a) = tokio::task::spawn_blocking(voz::aparatos).await.unwrap_or_default();
+        let (m, a) = oido::aparatos().await;
         let sistema = || vec![(String::new(), "El del sistema".to_string())];
         self.aparatos = (sistema().into_iter().chain(m).collect(), sistema().into_iter().chain(a).collect());
         let g = &self.guardado;
@@ -2006,11 +2307,10 @@ impl App {
                 }
                 match self.grabadora.take() {
                     None => self.grabadora = Some(voz::notas::Grabadora::empezar()),
-                    Some(g) => match tokio::task::spawn_blocking(|| g.terminar()).await.ok().flatten() {
+                    Some(g) => match oido::terminar(g).await {
                         Some(b) => {
-                            let p = sistema::carpeta().join("nota-de-voz.ogg");
-                            std::fs::write(&p, b).map_err(|_| Fallo("No se pudo guardar la nota de voz".into()))?;
-                            self.adjuntos.retain(|x| *x != p);
+                            let p = archivos::nuevo("nota-de-voz.ogg", &b).ok_or_else(|| Fallo("No se pudo guardar la nota de voz".into()))?;
+                            self.adjuntos.retain(|x| archivos::nombre(x) != "nota-de-voz.ogg");
                             let l = self.adjuntos.iter().cloned().chain([p]).collect();
                             self.adjuntar(l);
                         }
@@ -2025,7 +2325,7 @@ impl App {
             Accion::Retrato(que, p) => self.poner_retrato(que, Some(p), (0.5, 0.5, 1.0)).await,
             Accion::Encuadrar(que, p) => {
                 let gif = archivos::tipo(&p) == "image/gif";
-                let tam = std::fs::metadata(&p).map_or(0, |m| m.len());
+                let tam = disco::pesa(&p).unwrap_or(0);
                 if gif && tam <= 1 << 20 {
                     return self.poner_retrato(que, Some(p), (0.5, 0.5, 1.0)).await;
                 }
@@ -2033,10 +2333,10 @@ impl App {
                     self.avisar("Los GIF animados pueden ocupar hasta 1 MB. De este se usará solo la primera imagen");
                 }
                 let q = p.clone();
-                let f = tokio::task::spawn_blocking(move || archivos::previa_de(&q, 1000, 1000)).await.ok().flatten().ok_or_else(|| Fallo("No se pudo leer esa imagen. Elige una de 25 MB como máximo".into()))?;
+                let f = aparte(move || archivos::previa_de(&q, 1000, 1000)).await.ok().flatten().ok_or_else(|| Fallo("No se pudo leer esa imagen. Elige una de 25 MB como máximo".into()))?;
                 self.recorte = Some((que, p));
                 self.ui(move |d| d.set_recorte(slint::Image::from_rgba8(f)));
-                Ok(self.dialogo("Encuadra la imagen", vec![], 0, vec![C("recorte".into(), "".into(), que.into(), "".into(), false, vec![], 0), c("nota", "", "Arrastra para moverla y usa la rueda o la barra para acercarla."),
+                Ok(self.dialogo("Encuadra la imagen", vec![], 0, vec![C("recorte".into(), "".into(), if que == "grupo" { "avatar" } else { que }.into(), "".into(), false, vec![], 0), c("nota", "", "Arrastra para moverla y usa la rueda o la barra para acercarla."),
                     C("par".into(), "".into(), "".into(), "".into(), false, vec!["recorte-usar".into(), "Usar imagen".into(), format!("abrir-perfil:{que}"), "Cancelar".into()], 0)]))
             }
             Accion::Saltar(id, p) => Ok(self.tocar_nota(id, p.clamp(0.0, 0.98))),
@@ -2051,12 +2351,11 @@ impl App {
                 Ok(self.pintar_chat())
             }
             Accion::Imagen(p) => {
-                let b = tokio::fs::read(&p).await.map_err(|_| Fallo("No se pudo leer esa imagen".into()))?;
-                self.aspecto.fondo.imagen = Some(tokio::task::spawn_blocking(move || temas::imagen_a_dato(&b)).await.map_err(|_| Fallo("No se pudo leer esa imagen".into()))??);
+                self.aspecto.fondo.imagen = Some(temas::imagen(p).await?);
                 Ok(self.poner_aspecto())
             }
             Accion::Tema(p) => {
-                let b = tokio::fs::read(&p).await.unwrap_or_default();
+                let b = disco::traer(&p).await.unwrap_or_default();
                 self.aspecto = temas::leer(if b.len() < 5_000_000 { &b } else { &[] })?;
                 self.poner_aspecto();
                 Ok(self.avisar(format!("Tema instalado: {}", self.aspecto.tema.nombre)))
@@ -2074,8 +2373,8 @@ impl App {
             Accion::Llamada(a) => self.accion_llamada(&a).await,
             Accion::Elegir => {
                 let bus = self.bus.clone();
-                tokio::task::spawn_blocking(move || {
-                    let l = sistema::elegir("Enviar archivos", &[], true);
+                lanzar(async move {
+                    let l = sistema::pedir_archivos("Enviar archivos", &[], true).await;
                     if !l.is_empty() {
                         bus.enviar(Accion::Adjuntos(l));
                     }
@@ -2097,7 +2396,7 @@ impl App {
             })),
             Accion::Adjuntos(mut l) => {
                 let n = l.len();
-                l.retain(|p| std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.len() <= archivos::TOPE));
+                l.retain(|p| disco::pesa(p).is_some_and(|n| n <= archivos::TOPE));
                 if l.len() < n {
                     self.avisar("Solo se pueden enviar archivos de hasta 50 MB");
                 }
@@ -2183,7 +2482,9 @@ impl App {
                     self.ir(&id).await?;
                     if self.canales.get(&id).is_some_and(|c| c.voz()) { self.entrar_llamada(&id, false).await } else { Ok(()) }
                 }
+                "miembro" if self.grupos.contains_key(&id) => Ok(self.ver_grupo(&id)),
                 "miembro" => if id.is_empty() { Ok(()) } else { self.ver_ficha(&id).await },
+                "grupo" => self.ir(&id).await,
                 "persona" if self.amistades.iter().any(|a| a.accepted && a.otro(&self.yo.id) == id) => self.hablar(&id).await,
                 "persona" => self.ver_ficha(&id).await,
                 _ => Ok(()),
@@ -2194,7 +2495,7 @@ impl App {
                 let cita = self.respuesta.take().and_then(|r| self.mensajes.iter().find(|m| m.id == r)).map_or(String::new(), |m| citar(m, self.perfiles.get(&m.user_id).map_or("usuario", |p| &p.username)));
                 if self.adjuntos.is_empty() && t.starts_with('/') && self.canales.get(&canal).is_some_and(|c| c.server_id.is_some()) {
                     let (api, bus, t) = (self.api.clone(), self.bus.clone(), t.to_string());
-                    tokio::spawn(async move {
+                    lanzar(async move {
                         let r = api.rpc("bot_run", json!({"c": canal, "t": t})).await;
                         bus.enviar(Accion::Orden(canal, cita, t, r));
                     });
@@ -2205,7 +2506,7 @@ impl App {
                     self.adjuntar(vec![]);
                     self.avisar("Subiendo…");
                     let (api, bus, yo, t) = (self.api.clone(), self.bus.clone(), self.yo.id.clone(), t.to_string());
-                    tokio::spawn(async move { mandar_archivos(api, bus, yo, canal, cita, t, cola).await });
+                    lanzar(async move { mandar_archivos(api, bus, yo, canal, cita, t, cola).await });
                     self.pintar_chat();
                     return Ok(());
                 }
@@ -2265,7 +2566,7 @@ impl App {
             d.set_grande_foto(previa.map(slint::Image::from_rgba8).unwrap_or_default());
             d.set_grande(i.into());
         });
-        tokio::spawn(async move {
+        lanzar(async move {
             let f = archivos::foto_grande(&api, &r).await;
             bus.enviar(Accion::Ampliada(id, f));
         });
@@ -2344,6 +2645,7 @@ impl App {
                     self.amigos().await?;
                     self.pintar();
                 }
+                ("group_members", "DELETE") if !self.grupos.values().flatten().any(|x| vieja["id"] == x.0) => {}
                 _ => self.refrescar = Some(Instant::now() + Duration::from_millis(400)),
             },
             Suceso::Presencia { canal, estado } if canal == "vivo" => {
@@ -2396,10 +2698,11 @@ impl App {
         let quien = self.nombre(&m.user_id);
         let titulo = match self.canales.get(&m.channel_id) {
             Some(c) if c.server_id.is_some() => format!("{quien} en #{}", c.nombre()),
+            Some(c) if c.es_grupo() => format!("{quien} en {}", self.titulo(c)),
             _ => quien,
         };
         let (bus, canal) = (self.bus.clone(), m.channel_id.clone());
-        let texto = if llama { "📞 Te está llamando".into() } else { resumen(m) };
+        let texto = if llama { "📞 Te está llamando".into() } else if self.guardado.sin_texto { "Te ha escrito".into() } else { resumen(m) };
         sistema::notificar(&titulo, &texto, &m.channel_id, llama, move |a| {
             if a == "contestar" || a == "rechazar" {
                 bus.enviar(Accion::Llamada(a.into()));
@@ -2525,17 +2828,16 @@ fn poner_mensajes(d: &Datos, filas: Vec<crate::Mensaje>) {
 async fn mandar_archivos(api: Arc<Api>, bus: Bus, yo: String, canal: String, cita: String, t: String, cola: Vec<PathBuf>) {
     for (i, p) in cola.iter().enumerate() {
         let r = async {
-            let datos = tokio::fs::read(p).await.map_err(|_| Fallo(format!("No se pudo leer {}", archivos::nombre(p))))?;
-            let (tam, tipo) = (datos.len(), archivos::tipo(p));
-            let ruta = format!("{canal}/{yo}/{}.{}", uuid::Uuid::new_v4(), archivos::extension(p));
-            api.subir("archivos", &ruta, tipo, datos).await?;
+            let tipo = archivos::tipo(p);
+            let ruta = format!("{canal}/{yo}/{}.{}", nucleo::reloj::nuevo_id(), archivos::extension(p));
+            let tam = archivos::subir(&api, &ruta, p).await?;
             let texto = if i == 0 { format!("{cita}{t}") } else { String::new() };
             api.crear("messages", json!({"channel_id": canal, "content": texto, "file_path": ruta, "file_name": archivos::nombre(p), "file_type": tipo, "file_size": tam})).await
         };
         let r: Res<Vec<Mensaje>> = r.await;
         let mal = r.is_err();
-        if !mal && p.starts_with(archivos::temporal()) {
-            let _ = std::fs::remove_file(p);
+        if !mal && (cfg!(web) || p.starts_with(archivos::temporal())) {
+            disco::borrar(p);
         }
         bus.enviar(Accion::Enviado(r, canal.clone(), cola[i..].to_vec(), if i == 0 { t.clone() } else { String::new() }));
         if mal {

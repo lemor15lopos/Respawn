@@ -1,0 +1,15 @@
+[package]
+name = "respawn_web"
+version = "5.0.0"
+edition = "2021"
+
+[lib]
+crate-type = ["cdylib"]
+
+[features]
+prueba = ["respawn/prueba"]
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+respawn = { path = "../app" }
+wasm-bindgen = "0.2"
+web-sys = { version = "0.3", features = ["File"] }

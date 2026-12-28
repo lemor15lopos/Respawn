@@ -7,10 +7,21 @@ edition = "2021"
 prueba = []
 
 [dependencies]
-futures-util = { version = "0.3", default-features = false, features = ["sink"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+futures-util = { version = "0.3", default-features = false, features = ["sink"] }
 sha2 = "0.10"
 tokio = { version = "1", features = ["rt", "net", "time", "sync", "macros"] }
 tokio-tungstenite = { version = "0.26", features = ["rustls-tls-webpki-roots"] }
+uuid = { version = "1", features = ["v4"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+js-sys = "0.3"
+tokio = { version = "1", features = ["sync", "macros"] }
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+wasmtimer = "0.4"
+web-sys = { version = "0.3", features = ["Blob", "BlobPropertyBag", "Crypto", "File", "Headers", "HtmlImageElement", "MessageEvent", "Request", "RequestInit", "Response", "Url", "WebSocket", "Window", "Worker"] }

@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0d0f17">
+<meta name="description" content="Chats, llamadas y servidores para tu escuadrón. Consume muy poco.">
+<title>Respawn</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icono.svg">
+<link rel="apple-touch-icon" href="icono-lleno.png">
+<link rel="stylesheet" href="estilo.css?v=VER">
+<link rel="modulepreload" href="respawn.js?v=VER">
+<link rel="preload" href="respawn.wasm?v=VER" as="fetch" type="application/wasm" crossorigin>
+</head>
+<body>
+<div id="fondo" aria-hidden="true"></div>
+<div id="carga" role="status"><img src="icono.svg" alt="" width="76" height="76"><span>Cargando…</span></div>
+<form id="login" class="tarjeta" novalidate hidden></form>
+<div id="app" class="abierto" hidden>
+  <nav id="rail" aria-label="Servidores"></nav>
+  <aside id="lista" aria-label="Chats"><div id="cab-lista"></div><div id="filas" class="rollo"></div><div id="pie-lista"></div></aside>
+  <main>
+    <header id="cabecera"></header>
+    <div id="conexion" role="status" hidden>Sin conexión. Reconectando…</div>
+    <section id="llamada" aria-label="Llamada" hidden></section>
+    <section id="vacio"></section>
+    <div id="hilo" tabindex="-1" hidden><div id="inicio"></div><ol id="mensajes" aria-label="Mensajes"></ol><div id="cola"></div></div>
+    <div id="hueco-bajar"></div>
+    <div id="pie" hidden>
+      <div id="sugerencias" role="listbox" hidden></div>
+      <div id="emojis" hidden></div>
+      <div id="antes"></div>
+      <form id="enviar">
+        <button type="button" id="adjuntar" class="plano" data-a="x:adjuntar" data-t="Adjuntar archivo" aria-label="Adjuntar archivo"></button>
+        <button type="button" id="captura" class="plano" data-a="x:captura" data-t="Captura de pantalla" aria-label="Captura de pantalla"></button>
+        <textarea id="texto" rows="1" maxlength="2000" aria-label="Mensaje" disabled></textarea>
+        <button type="button" id="voz" class="plano" data-a="x:grabar" data-t="Nota de voz" aria-label="Nota de voz"></button>
+        <button type="button" id="cara" class="plano" data-a="x:emojis" data-t="Emojis" aria-label="Emojis"></button>
+        <button id="mandar" aria-label="Enviar"></button>
+      </form>
+      <small id="escribiendo" role="status"></small>
+    </div>
+  </main>
+  <aside id="miembros" aria-label="Miembros" hidden></aside>
+</div>
+<dialog id="dlg"><form><nav id="dlg-nav" class="pestanas" hidden></nav><div id="dlg-hoja" class="hoja" tabindex="-1" autofocus></div></form></dialog>
+<dialog id="visor"></dialog>
+<dialog id="entrante"></dialog>
+<div id="carta" popover="manual" role="menu"></div>
+<div id="tostadas" popover="manual" role="status"></div>
+<div id="pista" popover="manual" role="tooltip"></div>
+<noscript>Respawn necesita JavaScript para arrancar.</noscript>
+<script type="module">
+import iniciar from "./respawn.js?v=VER";
+iniciar({module_or_path:"respawn.wasm?v=VER"}).catch(e=>{console.error(e);document.querySelector("#carga span").textContent="Tu navegador es muy antiguo para Respawn. Actualízalo y vuelve a entrar."});
+</script>
+</body>
+</html>

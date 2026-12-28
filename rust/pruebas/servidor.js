@@ -3,9 +3,10 @@ const http = require("http"), fs = require("fs"), path = require("path"), { rand
 const mod = process.env.MODULOS;
 const { PGlite } = require(path.join(mod, "@electric-sql/pglite"));
 const { wsServer } = require(path.join(mod, "playwright-core/lib/utilsBundle"));
-const base = fs.readFileSync(path.join(mod, "../bd.js"), "utf8").match(/const falso=`([\s\S]*?)`;/)[1];
+const base = fs.readFileSync(path.join(__dirname, "falso.sql"), "utf8");
 const PUERTO = +process.env.PUERTO || 54999;
-const TABLAS = ["messages", "friendships", "reactions", "channels", "categories", "members", "roles", "member_roles", "channel_roles"];
+const TABLAS = ["messages", "friendships", "reactions", "channels", "categories", "members", "roles", "member_roles", "channel_roles", "group_members"];
+const CLAVE = { members: ["server_id", "user_id"], member_roles: ["user_id", "role_id"], channel_roles: ["channel_id", "role_id"] };
 const OP = { eq: "=", gt: ">", lt: "<", gte: ">=", lte: "<=", ilike: " ilike ", is: " is " };
 const col = c => { if (!/^[a-z_]+$/.test(c)) throw new Error("columna " + c); return `"${c}"`; };
 let cortes = false;
@@ -33,8 +34,12 @@ const almacen = new Map(), usuarios = new Map(), sockets = new Set(), presentes 
   };
   const manda = (s, topic, event, payload, ref = null) => s.readyState === 1 && s.send(JSON.stringify({ topic, event, payload, ref }));
   async function reparte() {
-    for (const c of (await d.query("delete from prueba.cambios returning *")).rows.sort((a, b) => a.n - b.n))
-      for (const s of sockets) if (s.temas.has("realtime:vivo")) manda(s, "realtime:vivo", "postgres_changes", { ids: [1], data: { table: c.t, type: c.op, record: c.a, old_record: c.op === "DELETE" ? { id: c.b.id } : c.b } });
+    for (const c of (await d.query("delete from prueba.cambios returning *")).rows.sort((a, b) => a.n - b.n)) {
+      // Como el de verdad: cada uno recibe lo que puede ver; de lo borrado, solo la clave
+      const k = CLAVE[c.t] || ["id"], ven = new Map();
+      for (const s of sockets) if (s.temas.has("realtime:vivo") && c.op !== "DELETE" && !ven.has(s.uid)) ven.set(s.uid, (await como(s.uid, `select 1 from public.${c.t} where ${k.map((x, i) => `${x}::text=$${i + 1}`).join(" and ")}`, k.map(x => String(c.a[x])))).length > 0);
+      for (const s of sockets) if (s.temas.has("realtime:vivo") && (c.op === "DELETE" || ven.get(s.uid))) manda(s, "realtime:vivo", "postgres_changes", { ids: [1], data: { table: c.t, type: c.op, record: c.a, old_record: c.op === "DELETE" ? Object.fromEntries(k.map(x => [x, c.b[x]])) : c.b } });
+    }
   }
   const sesion = id => ({ access_token: "t:" + id, refresh_token: "r:" + id, expires_in: 3600, expires_at: Math.floor(Date.now() / 1000) + 3600, user: { id } });
   async function rest(uid, m, ruta, q, b) {
@@ -63,9 +68,16 @@ const almacen = new Map(), usuarios = new Map(), sockets = new Set(), presentes 
     return como(uid, `insert into ${t}(${k.map(col)}) values ${filas.map(f => `(${k.map(x => v(f[x]))})`)} returning *`, p);
   }
 
+  const claves = new Map();
   const srv = http.createServer(async (req, res) => {
     if (process.env.CORTA && req.method === "PATCH" && (cortes = !cortes)) return req.socket.destroy();
     const u = new URL(req.url, "http://x"), trozos = [];
+    if (process.env.WEB && u.pathname.startsWith("/web/")) {
+      const f = path.join(process.env.WEB, path.basename(u.pathname) === "web" ? "index.html" : path.basename(u.pathname));
+      if (!fs.existsSync(f)) { res.writeHead(404); return res.end(); }
+      res.writeHead(200, { "Content-Type": { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".wasm": "application/wasm", ".svg": "image/svg+xml", ".png": "image/png", ".woff2": "font/woff2", ".webmanifest": "application/manifest+json" }[path.extname(f)] || "text/plain" });
+      return res.end(fs.readFileSync(f));
+    }
     for await (const c of req) trozos.push(c);
     const fin = (c, o) => { res.writeHead(c, { "Content-Type": "application/json" }); res.end(JSON.stringify(o)); };
     try {
@@ -78,13 +90,19 @@ const almacen = new Map(), usuarios = new Map(), sockets = new Set(), presentes 
       if (u.pathname === "/auth/v1/token") {
         if (u.searchParams.get("grant_type") === "refresh_token") return fin(200, sesion(b.refresh_token.slice(2)));
         const id = usuarios.get(b.email.split("@")[0]);
-        return id && b.password === "clave123" ? fin(200, sesion(id)) : fin(400, { msg: "Invalid login credentials" });
+        return id && b.password === (claves.get(b.email.split("@")[0]) ?? "clave123") ? fin(200, sesion(id)) : fin(400, { msg: "Invalid login credentials" });
       }
       if (u.pathname === "/auth/v1/signup") return fin(200, sesion(await alta(b.data.username)));
       if (u.pathname === "/auth/v1/logout") return fin(200, {});
       const uid = /^Bearer t:(.+)$/.exec(req.headers.authorization || "")?.[1];
+      if (u.pathname === "/auth/v1/user") {
+        const n = [...usuarios].find(x => x[1] === uid)?.[0];
+        if (req.method === "PUT") claves.set(n, b.password);
+        return n ? fin(200, { id: uid, email: n + "@x.es" }) : fin(401, { msg: "invalid claim" });
+      }
       if (u.pathname === "/prueba/cortar") { sockets.forEach(s => s.terminate()); return fin(200, {}); }
       if (u.pathname === "/prueba/sql") { const r = (await d.query(b.q, b.p)).rows; await reparte(); return fin(200, r); }
+      if (u.pathname === "/prueba/como") return fin(200, await como(b.uid, b.q, b.p));
       if (!u.pathname.startsWith("/rest/v1/")) return fin(404, { message: "no existe " + u.pathname });
       const r = await rest(uid, req.method, u.pathname.slice(9), u.searchParams, b);
       fin(200, r);
@@ -99,7 +117,7 @@ const almacen = new Map(), usuarios = new Map(), sockets = new Set(), presentes 
       const m = JSON.parse(x), t = m.topic, p = m.payload;
       if (m.event === "heartbeat") return manda(s, t, "phx_reply", { status: "ok", response: {} }, m.ref);
       if (m.event === "phx_join") {
-        s.temas.set(t, p.config.presence?.key || randomUUID()); s.cupos.set(t, { n: 5, t: Date.now(), ref: m.ref });
+        s.uid = /^t:(.+)$/.exec(p.access_token || "")?.[1] || s.uid; s.temas.set(t, p.config.presence?.key || randomUUID()); s.cupos.set(t, { n: 5, t: Date.now(), ref: m.ref });
         manda(s, t, "phx_reply", { status: "ok", response: { postgres_changes: p.config.postgres_changes || [] } }, m.ref);
         return manda(s, t, "presence_state", Object.fromEntries([...(presentes.get(t) || [])].map(([k, v]) => [k, { metas: [v] }])));
       }

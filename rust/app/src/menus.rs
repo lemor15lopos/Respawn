@@ -34,6 +34,7 @@ impl App {
         match tipo {
             "mensaje" => self.menu_mensaje(&mut c, id),
             "canal" => self.menu_canal(&mut c, id),
+            "grupo" => self.menu_grupo(&mut c, id),
             "titulo" => self.menu_categoria(&mut c, id),
             "servidor" => self.menu_servidor(&mut c, id),
             "persona" => self.menu_persona(&mut c, id),
@@ -82,8 +83,8 @@ impl App {
             c.pon(format!("bajar:{id}"), "Guardar el archivo", "bajar");
         }
         c.corte = true;
-        if modera {
-            c.pon(format!("fijar:{id}"), if m.pinned { "Quitar de fijados" } else { "Fijar en el canal" }, "fijar");
+        if modera || (escribe && self.detalle.is_none()) {
+            c.pon(format!("fijar:{id}"), if m.pinned { "Quitar de fijados" } else { "Fijar el mensaje" }, "fijar");
         }
         c.pon(format!("sin-leer:{id}"), "Marcar como no leído", "chat");
         if !mio {
@@ -93,6 +94,19 @@ impl App {
             c.corte = true;
             c.mal(format!("confirmar:borrar:{id}"), "Borrar el mensaje", "borrar");
         }
+    }
+    fn menu_grupo(&self, c: &mut Carta, id: &str) {
+        let Some(x) = self.canales.get(id).filter(|x| x.es_grupo()) else { return };
+        c.titulo = self.titulo(x);
+        if self.guardado.sin_leer.contains_key(id) {
+            c.pon(format!("leido:{id}"), "Marcar como leído", "leido");
+        }
+        let mudo = self.guardado.silenciados.contains(id);
+        c.pon(format!("mudo:{id}"), if mudo { "Volver a avisar" } else { "Silenciar el grupo" }, if mudo { "campana" } else { "silencio" });
+        c.pon(format!("grupo:{id}"), "Nombre, imagen y miembros", "amigos");
+        c.pon(format!("grupo-mas:{id}"), "Añadir gente", "invitar");
+        c.corte = true;
+        c.mal(format!("confirmar:grupo-salir:{id}"), "Salir del grupo", "salir");
     }
     fn menu_canal(&self, c: &mut Carta, id: &str) {
         let (Some(d), Some(x)) = (&self.detalle, self.canales.get(id)) else { return };
@@ -166,7 +180,7 @@ impl App {
             c.pon(format!("dm:{u}"), "Enviar un mensaje", "chat");
             c.pon(format!("llamar:{u}"), "Llamar", "telefono");
         }
-        if !yo && self.detalle.is_some() && self.canal.is_some() && self.puede_escribir().is_ok() {
+        if !yo && (self.detalle.is_some() || self.grupo_abierto().is_some()) && self.canal.is_some() && self.puede_escribir().is_ok() {
             c.pon(format!("mencionar:{u}"), "Mencionar", "arroba");
         }
         c.pon(format!("copiar-usuario:{u}"), "Copiar su usuario", "copiar");
@@ -194,6 +208,11 @@ impl App {
             None => drop(c.pon(format!("pedir:{u}"), "Añadir a amigos", "invitar")),
         }
         if self.bloqueados.contains(u) { c.pon(format!("desbloquear:{u}"), "Desbloquear", "si"); } else { c.mal(format!("confirmar:bloquear:{u}"), "Bloquear", "prohibido"); }
+        if let Some(g) = self.grupo_abierto().filter(|g| g.owner.as_ref() == Some(&self.yo.id) && self.del_grupo(&g.id).contains(&u)) {
+            c.corte = true;
+            c.pon(format!("confirmar:grupo-dar:{}:{u}", g.id), "Dejar el grupo a su cargo", "estrella");
+            c.mal(format!("confirmar:grupo-sacar:{}:{u}", g.id), "Sacar del grupo", "salir");
+        }
         let Some(d) = self.detalle.as_ref().filter(|d| d.miembros.iter().any(|m| m.user_id == u)) else { return };
         c.corte = true;
         if self.rangos_mios().next().is_some() {
@@ -236,6 +255,7 @@ impl App {
         c.pon("abrir:frase", if self.guardado.frase.is_empty() { "Poner un estado".to_string() } else { format!("Estado: {}", self.guardado.frase) }, "frase");
         c.corte = true;
         c.pon("abrir:yo", "Mi perfil y ajustes", "persona");
+        c.pon("guia:0", "Cómo usar Respawn", "estrella");
         c.pon("abrir:atajos", "Atajos de teclado", "teclado");
         c.pon(format!("copiar-usuario:{}", self.yo.id), "Copiar mi usuario", "copiar");
     }

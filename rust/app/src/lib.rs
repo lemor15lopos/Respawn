@@ -1,32 +1,49 @@
 #![allow(clippy::unit_arg)]
+#[cfg(web)]
+extern crate pantalla as slint;
+#[cfg(web)]
+extern crate voz_web as voz;
 
+#[cfg(not(web))]
 mod actualizar;
+#[cfg(not(web))]
 mod animaciones;
 mod archivos;
 mod caras;
 mod chats;
 mod datos;
+mod disco;
 mod emojis;
 mod estado;
 mod juegos;
 mod llamadas;
 mod menus;
+mod oido;
 mod ordenes;
 #[cfg(feature = "prueba")]
 mod prueba;
 mod sistema;
 mod temas;
 mod texto;
+#[cfg(web)]
+pub mod web;
 #[cfg(target_os = "android")]
 pub mod android;
 
 use estado::{Accion, App, Valores};
-use nucleo::{api::Api, vivo};
+use nucleo::{api::Api, reloj::{interval, lanzar, Duration, MissedTickBehavior}, vivo};
 use slint::{ComponentHandle, Model};
-use std::{cell::RefCell, sync::Arc, time::Duration};
-use tokio::sync::{mpsc::{unbounded_channel, UnboundedSender}, Notify};
+use std::{cell::RefCell, sync::Arc};
+use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
+#[cfg(not(web))]
+use tokio::sync::Notify;
 
+#[cfg(not(web))]
 slint::include_modules!();
+#[cfg(web)]
+include!(concat!(env!("OUT_DIR"), "/pantalla.rs"));
+#[cfg(web)]
+pub use web::Ventana;
 
 const CLAVE: &str = "sb_publishable_HwFJ-ZREaEnXYLYeJtrBPQ_IBkNMiUK";
 
@@ -87,7 +104,7 @@ impl Bus {
             f.clear();
             for c in campos {
                 let v = match c.tipo.as_str() {
-                    "texto" | "area" | "color" | "barra" => c.valor.to_string(),
+                    "texto" | "area" | "color" | "barra" | "secreto" => c.valor.to_string(),
                     "casilla" => if c.marcado { "1" } else { "0" }.into(),
                     "lista" | "opcion" => c.indice.to_string(),
                     _ => continue,
@@ -108,46 +125,48 @@ fn anotar(v: &slint::Weak<Ventana>, i: i32, t: String) {
     }
 }
 
-fn motor(bus: Bus, mut acciones: tokio::sync::mpsc::UnboundedReceiver<Accion>, fin: Arc<Notify>) {
+async fn bucle(bus: Bus, mut acciones: UnboundedReceiver<Accion>) {
     let ruta = sistema::carpeta().join("sesion");
-    let sesion = std::fs::read(&ruta).ok().and_then(|b| sistema::descifrar(&b)).and_then(|b| serde_json::from_slice(&b).ok());
+    let sesion = sistema::recordado(&ruta).and_then(|b| sistema::descifrar(&b)).and_then(|b| serde_json::from_slice(&b).ok());
     let api = Api::new(CLAVE, sesion, move |s| match s.and_then(|s| serde_json::to_vec(s).ok()).and_then(|b| sistema::cifrar(&b)) {
-        Some(b) => drop(std::fs::write(&ruta, b)),
-        None => drop(std::fs::remove_file(&ruta)),
+        Some(b) => drop(disco::escribir(&ruta, &b)),
+        None => disco::borrar(&ruta),
     });
-    let (Ok(api), Ok(rt)) = (api, tokio::runtime::Builder::new_current_thread().enable_all().build()) else { return };
-    let api = Arc::new(api);
-    let bucle = async {
-        let (ordenes, ro) = unbounded_channel();
-        let (ts, mut sucesos) = unbounded_channel();
-        tokio::spawn(actualizar::vigilar(bus.clone()));
-        tokio::spawn(vivo::mantener(api.clone(), ro, ts));
-        let (tv, mut voces) = unbounded_channel();
-        let mut app = App::new(api, bus, ordenes, tv);
-        let mut fino = tokio::time::interval(Duration::from_millis(150));
-        fino.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        app.empezar().await;
-        let mut reloj = tokio::time::interval(Duration::from_millis(500));
-        reloj.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        loop {
-            tokio::select! {
-                a = acciones.recv() => match a { Some(a) => app.accion(a).await, None => return },
-                Some(s) = sucesos.recv() => app.suceso(s).await,
-                Some(a) = voces.recv() => app.voz(a),
-                _ = fino.tick(), if app.llamada.is_some() || app.entrante.is_some() || app.sonando.is_some() => {
-                    app.latido_nota();
-                    if app.llamada.is_some() || app.entrante.is_some() {
-                        app.latido_llamada().await;
-                    }
+    let Ok(api) = api.map(Arc::new) else { return };
+    let (ordenes, ro) = unbounded_channel();
+    let (ts, mut sucesos) = unbounded_channel();
+    #[cfg(not(web))]
+    lanzar(actualizar::vigilar(bus.clone()));
+    lanzar(vivo::mantener(api.clone(), ro, ts));
+    let (tv, mut voces) = unbounded_channel();
+    let mut app = App::new(api, bus, ordenes, tv);
+    let mut fino = interval(Duration::from_millis(150));
+    fino.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    app.empezar().await;
+    let mut reloj = interval(Duration::from_millis(500));
+    reloj.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    loop {
+        tokio::select! {
+            a = acciones.recv() => match a { Some(a) => app.accion(a).await, None => return },
+            Some(s) = sucesos.recv() => app.suceso(s).await,
+            Some(a) = voces.recv() => app.voz(a),
+            _ = fino.tick(), if app.llamada.is_some() || app.entrante.is_some() || app.sonando.is_some() => {
+                app.latido_nota();
+                if app.llamada.is_some() || app.entrante.is_some() {
+                    app.latido_llamada().await;
                 }
-                _ = reloj.tick() => app.latido().await,
             }
+            _ = reloj.tick() => app.latido().await,
         }
-    };
+    }
+}
+#[cfg(not(web))]
+fn motor(bus: Bus, acciones: UnboundedReceiver<Accion>, fin: Arc<Notify>) {
+    let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return };
     rt.block_on(async {
         tokio::select! {
             _ = fin.notified() => (),
-            _ = bucle => (),
+            _ = bucle(bus, acciones) => (),
         }
     });
     rt.shutdown_background();
@@ -178,6 +197,7 @@ fn conectar(v: &Ventana, bus: &Bus) {
     });
     d.on_completar(|t, n, f| ordenes::completar(&t, n, &f));
     emojis::cargar();
+    #[cfg(not(web))]
     let _ = std::fs::remove_dir_all(archivos::temporal());
     let rapidas = |d: &Datos| d.set_rapidas(slint::ModelRc::new(slint::VecModel::from(emojis::rapidas().into_iter().map(Into::into).collect::<Vec<slint::SharedString>>())));
     rapidas(&d);
@@ -187,6 +207,7 @@ fn conectar(v: &Ventana, bus: &Bus) {
         let l: Vec<Grupo> = emojis::filas(&q, n.max(1) as usize).into_iter().map(|(t, l)| Grupo { titulo: t.into(), l: slint::ModelRc::new(slint::VecModel::from(l.into_iter().map(Into::into).collect::<Vec<slint::SharedString>>())) }).collect();
         slint::ModelRc::new(slint::VecModel::from(l))
     });
+    #[cfg(not(web))]
     d.on_animada(|r, f, _| animaciones::actual(&r).unwrap_or(f));
     d.on_sitios(|q| {
         let q = emojis::llano(&q);
@@ -206,7 +227,9 @@ fn conectar(v: &Ventana, bus: &Bus) {
     d.on_quitar_adjunto(move |i| b.enviar(Accion::QuitarAdjunto(i as usize)));
     let b = bus.clone();
     d.on_corregir(move |i, t| b.enviar(Accion::Pulsar(format!("editar:{i}"), [("texto".to_string(), t.to_string())].into())));
+    #[cfg(not(web))]
     let b = bus.clone();
+    #[cfg(not(web))]
     d.on_pegar(move || {
         let l = sistema::pegado();
         let hay = !l.is_empty();
@@ -226,6 +249,7 @@ fn conectar(v: &Ventana, bus: &Bus) {
     d.on_quitar_adjuntos(move || b.enviar(Accion::Adjuntos(vec![])));
     let b = bus.clone();
     d.on_mas(move || b.enviar(Accion::Mas));
+    #[cfg(not(web))]
     actualizar::conectar(v);
     let b = bus.clone();
     d.on_mensaje(move |q, i| b.enviar(Accion::Mensaje(q.into(), i.into())));
@@ -246,7 +270,7 @@ fn conectar(v: &Ventana, bus: &Bus) {
     d.on_campo_indice(move |i, n| anotar(&w, i, n.to_string()));
 }
 
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(web, target_os = "android")))]
 pub fn escritorio() -> Result<(), slint::PlatformError> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let enlace = args.iter().find(|a| a.starts_with("respawn:")).cloned().unwrap_or_default();

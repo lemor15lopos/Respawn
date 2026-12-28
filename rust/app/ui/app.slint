@@ -31,6 +31,7 @@ export global Datos {
     in property <int> nuevos-amigos;
     in property <string> titulo-lista;
     in property <bool> en-servidor;
+    in property <bool> en-grupo;
     in property <[Fila]> lista;
     in property <[Fila]> miembros;
     in property <string> yo;
@@ -231,6 +232,7 @@ export global T {
     in-out property <string> letra: "Onest";
     in-out property <bool> compacto;
     in-out property <float> radio: 14;
+    in-out property <float> tam: 15;
     out property <color> linea: root.texto.transparentize(91%);
     out property <color> pasar: root.texto.transparentize(94%);
     out property <length> chico: min(root.radio, 11) * 1px;
@@ -294,6 +296,8 @@ global Iconos {
 global Ajuste {
     public pure function icono(n: string) -> image {
         if n == "Mi perfil" { return @image-url("iconos/cara.svg"); }
+        if n == "Cuenta" { return @image-url("iconos/persona.svg"); }
+        if n == "Privacidad" { return @image-url("iconos/candado.svg"); }
         if n == "Apariencia" { return @image-url("iconos/paleta.svg"); }
         if n == "Voz y micrófono" { return @image-url("iconos/micro.svg"); }
         if n == "Sonidos y avisos" { return @image-url("iconos/campana.svg"); }
@@ -308,6 +312,8 @@ global Ajuste {
     public pure function nombre(n: string) -> string { return n == "Bot" ? "RespawnIA" : n == "Bots" ? "Tus bots" : n; }
     public pure function lema(n: string) -> string {
         if n == "Mi perfil" { return "Así te ven los demás"; }
+        if n == "Cuenta" { return "Contraseña, aparatos y la guía de uso"; }
+        if n == "Privacidad" { return "Quién puede escribirte y a quién bloqueas"; }
         if n == "Apariencia" { return "Fondo, temas, colores y letra"; }
         if n == "Voz y micrófono" { return "Qué micrófono usas y qué se oye de tu casa"; }
         if n == "Sonidos y avisos" { return "Cómo suena Respawn y cuándo se abre"; }
@@ -1057,7 +1063,7 @@ component FilaLista inherits Rectangle {
     in property <Fila> f;
     callback pulsado;
     property <bool> voz: f.detalle == "Hablando";
-    property <bool> gente: f.tipo == "persona" && !root.voz;
+    property <bool> gente: (f.tipo == "persona" && !root.voz) || f.tipo == "grupo";
     property <string> debajo: f.detalle != "" ? f.detalle : f.previa;
     property <bool> largo;
     property <bool> sobre-mas;
@@ -1085,7 +1091,7 @@ component FilaLista inherits Rectangle {
         padding-right: 8px;
         spacing: root.gente ? 11px : 9px;
         opacity: f.apagada && !f.activo && !ta.has-hover ? 0.5 : 1;
-        if f.tipo == "persona": VerticalLayout { alignment: center; Cara { width: root.voz ? 22px : 36px; letra: f.icono; tono: f.color; ruta: f.cara; marco: root.voz ? "" : f.marco; estado: root.voz ? "" : f.viva ? f.estado : "no"; } }
+        if f.tipo == "persona" || f.tipo == "grupo": VerticalLayout { alignment: center; Cara { width: root.voz ? 22px : 36px; letra: f.icono; tono: f.color; ruta: f.cara; marco: root.voz ? "" : f.marco; estado: root.voz ? "" : f.viva ? f.estado : "no"; } }
         if f.tipo == "canal": VerticalLayout { alignment: center; Image { source: Iconos.de(f.icono); colorize: f.activo ? T.verde : T.suave; width: 18px; height: 18px; } }
         VerticalLayout {
             alignment: center;
@@ -1246,7 +1252,7 @@ component VistaMensaje inherits Rectangle {
                 if m.texto != "" && !m.enorme && !root.editando && !m.tapado: StyledText {
                     text: root.visto ? m.visto : m.rico;
                     default-color: T.texto;
-                    default-font-size: 15px;
+                    default-font-size: T.tam * 1px;
                     link-color: T.verde;
                     link-clicked(l) => { Datos.pulsar("web:" + l); }
                 }
@@ -1786,12 +1792,14 @@ component Inicio inherits ScrollView {
             alignment: start;
             spacing: 8px;
             Boton { texto: "Añadir amigo"; fuerte: false; pulsado => { Datos.pulsar("abrir:amigo"); } }
+            Boton { texto: "Crear un grupo"; fuerte: false; pulsado => { Datos.pulsar("abrir:grupo"); } }
             Boton { texto: "Crear o unirse a un servidor"; fuerte: false; pulsado => { Datos.pulsar("abrir:servidores"); } }
             Boton { texto: "Ir a un chat · Ctrl+K"; fuerte: false; pulsado => { Datos.pulsar("abrir:ir"); } }
         }
         if root.ancho < 600px: VerticalLayout {
             spacing: 8px;
             Boton { texto: "Añadir amigo"; fuerte: false; pulsado => { Datos.pulsar("abrir:amigo"); } }
+            Boton { texto: "Crear un grupo"; fuerte: false; pulsado => { Datos.pulsar("abrir:grupo"); } }
             Boton { texto: "Crear o unirse a un servidor"; fuerte: false; pulsado => { Datos.pulsar("abrir:servidores"); } }
         }
     }
@@ -1832,7 +1840,7 @@ component Chat inherits Panel {
             if Datos.canal != "": BotonIcono { nombre: "Buscar · Ctrl+F"; dibujo: @image-url("iconos/buscar.svg"); tono: Datos.panel == "buscar" ? T.texto : T.suave; pulsado => { if Datos.panel == "buscar" { Datos.panel = ""; } else { Datos.pulsar("abrir:chat"); } } }
             if Datos.canal != "" && !root.estrecho: BotonIcono { nombre: Datos.silenciado ? "Volver a avisar de este chat" : "Silenciar este chat"; dibujo: Datos.silenciado ? @image-url("iconos/silencio.svg") : @image-url("iconos/campana.svg"); pulsado => { Datos.pulsar("mudo:" + Datos.canal); } }
             if Datos.canal != "" && !root.estrecho: BotonIcono { nombre: "Mensajes fijados"; dibujo: @image-url("iconos/fijar.svg"); tono: Datos.panel == "fijados" ? T.texto : T.suave; pulsado => { if Datos.panel == "fijados" { Datos.panel = ""; } else { Datos.pulsar("fijados"); } } }
-            if Datos.canal != "" && Datos.en-servidor && !root.estrecho: BotonIcono { nombre: root.gente && Datos.panel == "" ? "Ocultar miembros" : "Ver miembros"; dibujo: @image-url("iconos/amigos.svg"); tono: root.gente && Datos.panel == "" ? T.texto : T.suave; pulsado => { root.gente = Datos.panel != "" || !root.gente; Datos.panel = ""; } }
+            if Datos.canal != "" && (Datos.en-servidor || Datos.en-grupo) && !root.estrecho: BotonIcono { nombre: root.gente && Datos.panel == "" ? "Ocultar miembros" : "Ver miembros"; dibujo: @image-url("iconos/amigos.svg"); tono: root.gente && Datos.panel == "" ? T.texto : T.suave; pulsado => { root.gente = Datos.panel != "" || !root.gente; Datos.panel = ""; } }
         }
         Rectangle { height: 1px; background: T.linea; }
         if Datos.llamada-aqui: PanelLlamada { height: root.teatro ? root.height - 63px : Datos.videos.length > 0 ? max(300px, root.height * 0.58) : max(236px, root.height * 0.42); }
@@ -1879,7 +1887,7 @@ component Chat inherits Panel {
                         if Datos.cara-chat.id == "": Rectangle { width: 72px; height: 72px; border-radius: T.grande; background: T.acento; Image { source: Iconos.de(Datos.icono-canal); colorize: white; width: 36px; height: 36px; } }
                     }
                     Text { text: Datos.titulo; color: T.texto; font-size: 28px; font-weight: 700; letter-spacing: -0.5px; wrap: word-wrap; }
-                    Text { text: Datos.en-servidor ? "Este es el principio del canal " + Datos.titulo + "." : "Este es el principio de tu conversación con " + Datos.titulo + "."; color: T.suave; font-size: 15px; wrap: word-wrap; }
+                    Text { text: Datos.en-servidor ? "Este es el principio del canal " + Datos.titulo + "." : Datos.en-grupo ? "Este es el principio del grupo " + Datos.titulo + "." : "Este es el principio de tu conversación con " + Datos.titulo + "."; color: T.suave; font-size: 15px; wrap: word-wrap; }
                 }
                 for m in Datos.mensajes: vm := VistaMensaje { m: m; ancho: root.width; llegar => { s.pegado = false; s.content-y = min(0px, max(s.visible-height - s.content-height, s.visible-height / 2 - vm.y - vm.height / 2)); Datos.salto = ""; Datos.destacado = m.id; } }
                 if Datos.hay-susurro: HorizontalLayout {
@@ -2165,6 +2173,7 @@ component Lateral inherits HorizontalLayout {
                 padding: 12px;
                 padding-left: 18px;
                 Text { text: "Mensajes"; color: T.texto; font-size: 19px; font-weight: 700; vertical-alignment: center; horizontal-stretch: 1; }
+                BotonIcono { nombre: "Grupo nuevo"; dibujo: Iconos.de("amigos"); pulsado => { Datos.pulsar("abrir:grupo"); } }
                 BotonIcono { nombre: "Añadir amigo"; dibujo: Iconos.de("mas"); pulsado => { Datos.pulsar("abrir:amigo"); } }
             }
             if Datos.en-servidor: cartel := Rectangle {
@@ -2478,10 +2487,10 @@ component Dialogo inherits Rectangle {
                         }
                         if c.tipo == "titulo": VerticalLayout { padding-top: i == 0 ? 0px : 14px; Text { text: c.texto; color: T.texto; font-weight: 700; font-size: 16px; } }
                         if c.tipo == "nota": Text { text: c.texto; color: T.suave; font-size: 13px; wrap: word-wrap; }
-                        if c.tipo == "texto" || c.tipo == "area" || c.tipo == "lista": Text { text: c.texto; color: T.suave; font-size: 13px; }
+                        if c.tipo == "texto" || c.tipo == "secreto" || c.tipo == "area" || c.tipo == "lista": Text { text: c.texto; color: T.suave; font-size: 13px; }
                         if c.tipo == "barra": HorizontalLayout { Text { text: c.texto; color: T.suave; font-size: 13px; horizontal-stretch: 1; } Text { text: round(deslizador); color: T.suave; font-size: 13px; } }
                         if c.tipo == "barra": Barra { desde: floor(c.indice / 1000); hasta: mod(c.indice, 1000); v: c.valor.to-float(); cambia(v) => { deslizador = v; Datos.campo-texto(i, round(v)); } suelta => { if c.marcado { Datos.pulsar(c.opciones[0]); } } }
-                        if c.tipo == "texto": Caja { text: c.valor; edited(t) => { Datos.campo-texto(i, t); } }
+                        if c.tipo == "texto" || c.tipo == "secreto": Caja { tipo: c.tipo == "secreto" ? InputType.password : InputType.text; text: c.valor; edited(t) => { Datos.campo-texto(i, t); } }
                         if c.tipo == "area": CajaLarga { valor: c.valor; edited(t) => { Datos.campo-texto(i, t); } }
                         if c.tipo == "casilla": Casilla { texto: c.texto; detalle: c.valor; marcado: c.marcado; cambia(v) => { Datos.campo-marcado(i, v); } }
                         if c.tipo == "fila": FilaAjuste { c: c; }
@@ -2762,7 +2771,7 @@ export component Ventana inherits Window {
             if !root.estrecho || root.abierta: Lateral { estrecho: root.estrecho; resto: root.estrecho ? zona.width - 68px : root.width < 900px ? 236px : 272px; elegido => { root.abierta = !root.estrecho; } }
             if !root.estrecho || !root.abierta: Chat { horizontal-stretch: 1; estrecho: root.estrecho; gente <=> root.gente; abrir-lista => { root.abierta = true; } }
             if Datos.panel != "" && Datos.canal != "" && root.width > 999px: Hallados { width: 336px; }
-            if root.gente && Datos.panel == "" && Datos.en-servidor && Datos.canal != "" && root.width > 999px: Panel {
+            if root.gente && Datos.panel == "" && (Datos.en-servidor || Datos.en-grupo) && Datos.canal != "" && root.width > 999px: Panel {
                 width: 236px;
                 ScrollView {
                     VerticalLayout {

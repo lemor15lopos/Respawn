@@ -1,11 +1,19 @@
 pub mod api;
+mod enchufe;
+pub mod reloj;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod version;
 pub mod vivo;
 
 const REAL: &str = "https://tzvqmxccesebwvxcjvbd.supabase.co";
 
 pub fn url() -> &'static str {
-    #[cfg(feature = "prueba")]
+    #[cfg(all(feature = "prueba", target_arch = "wasm32"))]
+    {
+        static U: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+        return U.get_or_init(|| js_sys::Reflect::get(&js_sys::global(), &"RESPAWN_URL".into()).ok().and_then(|u| u.as_string()).expect("falta RESPAWN_URL"));
+    }
+    #[cfg(all(feature = "prueba", not(target_arch = "wasm32")))]
     {
         static U: std::sync::OnceLock<String> = std::sync::OnceLock::new();
         return U.get_or_init(|| std::env::var("RESPAWN_URL").expect("falta RESPAWN_URL"));

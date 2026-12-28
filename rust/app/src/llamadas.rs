@@ -3,16 +3,19 @@ use crate::{sistema,
     estado::{color, letra, App},
     Bus, Datos, Hablante, Video,
 };
-use nucleo::{vivo::Orden, Fallo, Res};
+use nucleo::{reloj::{Duration, Instant}, vivo::Orden, Fallo, Res};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use slint::{ComponentHandle, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, VecModel};
+use slint::{ComponentHandle, Image, Model, ModelRc, VecModel};
+#[cfg(not(web))]
+use slint::{Rgba8Pixel, SharedPixelBuffer};
 use std::{
     cell::RefCell,
     collections::{HashMap, HashSet},
-    sync::{atomic::{AtomicU32, Ordering::Relaxed}, Arc, Mutex},
-    time::{Duration, Instant},
+    sync::atomic::{AtomicU32, Ordering::Relaxed},
 };
+#[cfg(not(web))]
+use std::sync::{Arc, Mutex};
 
 static ANCHURA: AtomicU32 = AtomicU32::new(960);
 thread_local!(static FOTOS: RefCell<HashMap<String, Image>> = RefCell::default());
@@ -95,6 +98,7 @@ pub struct Entrante {
 }
 
 /// Lleva cada imagen a la ventana; si aún no ha pintado la anterior de ese vídeo, se salta.
+#[cfg(not(web))]
 fn pintor(bus: &Bus) -> voz::Pintor {
     let (v, ocupados) = (bus.ventana.clone(), Arc::new(Mutex::new(HashSet::<String>::new())));
     Arc::new(move |_, flujo, c| {
@@ -132,6 +136,12 @@ fn pintor(bus: &Bus) -> voz::Pintor {
     })
 }
 
+/// En la web el vídeo lo pinta el navegador: aquí solo se avisa de que hay uno nuevo.
+#[cfg(web)]
+fn pintor(_: &Bus) -> voz::Pintor {
+    std::rc::Rc::new(crate::web::otros_videos)
+}
+
 pub fn huella(canal: &str) -> String {
     Sha256::digest(format!("voz:{canal}")).iter().take(12).map(|b| format!("{b:02x}")).collect()
 }
@@ -139,7 +149,7 @@ pub fn huella(canal: &str) -> String {
 impl App {
     pub fn sonar(&self, n: &str) {
         let a = &self.guardado.sonido;
-        if a.volumen > 0 {
+        if a.volumen > 0 && !self.guardado.callados.contains(if n == "activar" { "silenciar" } else { n }) {
             self.sonidos.tocar(n, &a.estilo, a.volumen as f32 / 100.0);
         }
     }
@@ -156,6 +166,9 @@ impl App {
         self.llamada.as_ref().is_some_and(|l| l.gente.values().any(|p| p.uid == uid))
     }
     async fn miembros_de(&self, c: &Canal) -> Res<HashSet<String>> {
+        if c.es_grupo() {
+            return Ok(self.del_grupo(&c.id).into_iter().map(Into::into).collect());
+        }
         let Some(s) = &c.server_id else { return Ok(c.dm_a.iter().chain(&c.dm_b).cloned().collect()) };
         let m: Vec<Value> = self.api.leer("members", &[("server_id", &format!("eq.{s}")), ("select", "user_id")]).await?;
         Ok(m.iter().filter_map(|m| m["user_id"].as_str().map(Into::into)).collect())
@@ -177,7 +190,7 @@ impl App {
         let c = self.canales.get(canal).cloned().ok_or_else(|| Fallo("Ese chat ya no está disponible".into()))?;
         let permitidos = self.miembros_de(&c).await?;
         self.traer_perfiles(permitidos.iter().cloned()).await?;
-        let v = voz::Llamada::new(uuid::Uuid::new_v4().to_string(), self.voz.clone(), pintor(&self.bus));
+        let v = voz::Llamada::new(nucleo::reloj::nuevo_id(), self.voz.clone(), pintor(&self.bus));
         v.mudo(self.mudo);
         v.sordo(self.sordo);
         self.ui(|d| {
@@ -314,7 +327,7 @@ impl App {
         }
         l.unidos.remove(ses);
         l.v.quitar(ses);
-        let solo = l.gente.is_empty() && self.canales.get(&l.canal).is_none_or(|c| c.server_id.is_none());
+        let solo = l.gente.is_empty() && self.canales.get(&l.canal).is_none_or(|c| c.server_id.is_none() && !c.es_grupo());
         self.sonar("sale");
         if solo {
             self.colgar().await;
@@ -358,8 +371,9 @@ impl App {
     }
 
     pub async fn mensaje_de_llamada(&mut self, m: &Mensaje, nuevo: bool) {
+        let grupo = self.canales.get(&m.channel_id).is_some_and(|c| c.es_grupo());
         if !nuevo {
-            if m.content != LLAMANDO && self.entrante.as_ref().is_some_and(|e| e.id == m.id) {
+            if m.content != LLAMANDO && !(grupo && m.content == EN_CURSO) && self.entrante.as_ref().is_some_and(|e| e.id == m.id) {
                 self.fin_entrante();
             }
             return;
@@ -368,7 +382,7 @@ impl App {
             return;
         }
         let aqui = self.llamada.as_ref().filter(|l| l.canal == m.channel_id);
-        if m.content == RECHAZADA && aqui.is_some_and(|l| l.inicio.is_none()) {
+        if m.content == RECHAZADA && !grupo && aqui.is_some_and(|l| l.inicio.is_none()) {
             self.colgar().await;
             return self.avisar("Ha rechazado la llamada");
         }
@@ -384,7 +398,10 @@ impl App {
         if sistema::activa() || cfg!(not(target_os = "android")) {
             self.repetir("entrante");
         }
-        let n = self.nombre(&m.user_id);
+        let mut n = self.nombre(&m.user_id);
+        if let Some(c) = self.canales.get(&m.channel_id).filter(|c| c.es_grupo()) {
+            n = format!("{n} · {}", self.titulo(c));
+        }
         self.ui(move |d| d.set_entrante(n.into()));
     }
     fn fin_entrante(&mut self) {
@@ -410,6 +427,9 @@ impl App {
             "rechazar" => {
                 let Some(c) = self.entrante.as_ref().map(|e| e.canal.clone()) else { return Ok(()) };
                 self.fin_entrante();
+                if self.canales.get(&c).is_some_and(|c| c.es_grupo()) {
+                    return Ok(());
+                }
                 for m in self.api.crear::<Mensaje>("messages", json!({"channel_id": c, "content": RECHAZADA})).await? {
                     self.poner(m);
                 }
@@ -424,8 +444,8 @@ impl App {
                 }
                 l.v.calidad(calidad(&self.guardado.calidad, self.guardado.nitidez, l.gente.len()));
                 let (f, bus) = (l.v.encender(q), self.bus.clone());
-                std::thread::spawn(move || {
-                    if !f() {
+                crate::oido::al_encender(f, move |bien| {
+                    if !bien {
                         bus.enviar(crate::estado::Accion::Aviso(if q == voz::Que::Cam { "No se pudo usar la cámara. Mira que esté conectada y que no la use otro programa" } else { "No se pudo compartir la pantalla" }.into()));
                     }
                 });

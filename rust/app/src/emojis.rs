@@ -39,7 +39,7 @@ fn archivo() -> std::path::PathBuf {
     crate::sistema::carpeta().join("emojis.json")
 }
 pub fn cargar() {
-    let b = std::fs::read(archivo()).unwrap_or_default();
+    let b = crate::disco::leer(archivo()).unwrap_or_default();
     let mut u: Usos = serde_json::from_slice(&b).unwrap_or_else(|_| Usos { recientes: serde_json::from_slice(&b).unwrap_or_default(), ..Default::default() });
     let hay: std::collections::HashSet<&str> = todos().map(|x| x.0).collect();
     u.recientes.retain(|e| hay.contains(e.as_str()));
@@ -52,7 +52,7 @@ pub fn usado(e: &str) {
         u.recientes.insert(0, e.into());
         u.recientes.truncate(32);
         *u.veces.entry(e.into()).or_default() += 1;
-        let _ = std::fs::write(archivo(), serde_json::to_vec(u).unwrap_or_default());
+        crate::disco::escribir(archivo(), &serde_json::to_vec(u).unwrap_or_default());
     });
 }
 /// Los tres que más se usan, para reaccionar de un clic.

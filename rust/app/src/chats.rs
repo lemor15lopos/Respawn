@@ -1,6 +1,6 @@
 //! Abrir chats al momento, enviar sin esperar, buscar y moverse entre conversaciones.
 use crate::{datos::*, estado::{color, letra, Accion, App}, Hallado};
-use nucleo::{api::Api, vivo::Orden, Fallo, Res};
+use nucleo::{api::Api, reloj::lanzar, vivo::Orden, Fallo, Res};
 use serde_json::{json, Value};
 use slint::{ModelRc, VecModel};
 use std::collections::{HashMap, HashSet};
@@ -58,7 +58,7 @@ pub async fn detalle(api: &Api, s: Servidor, yo: String, hay: &HashSet<String>) 
 /// Quien envía varios seguidos los ve en su orden.
 pub fn cola(api: std::sync::Arc<Api>, bus: crate::Bus) -> tokio::sync::mpsc::UnboundedSender<Envio> {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Envio>();
-    tokio::spawn(async move {
+    lanzar(async move {
         while let Some(e) = rx.recv().await {
             let r = api.crear::<Mensaje>("messages", json!({"channel_id": e.canal, "content": e.contenido})).await;
             bus.enviar(Accion::Mandado(e, r));
@@ -83,7 +83,7 @@ impl App {
         if let Some(d) = self.detalles.get(id).filter(|_| !fresco) {
             self.detalle = Some(Detalle { s: s.clone(), ..d.clone() });
             let bus = self.bus.clone();
-            tokio::spawn(async move {
+            lanzar(async move {
                 if let Ok((d, gente)) = detalle(&api, s, yo, &hay).await {
                     bus.enviar(Accion::Detalle(Box::new(d), gente));
                 }
@@ -105,7 +105,7 @@ impl App {
     pub fn adelantar(&self) {
         let (api, bus, yo, hay) = (self.api.clone(), self.bus.clone(), self.yo.id.clone(), self.conocidos());
         let l: Vec<Servidor> = self.servidores.iter().filter(|s| !self.detalles.contains_key(&s.id)).take(15).cloned().collect();
-        tokio::spawn(async move {
+        lanzar(async move {
             for s in l {
                 if let Ok((d, gente)) = detalle(&api, s, yo.clone(), &hay).await {
                     bus.enviar(Accion::Detalle(Box::new(d), gente));
@@ -115,7 +115,7 @@ impl App {
     }
     pub fn pedir_ultimos(&self) {
         let (api, bus) = (self.api.clone(), self.bus.clone());
-        tokio::spawn(async move {
+        lanzar(async move {
             if let Ok(l) = api.rpc("last_messages", json!({})).await.and_then(|v| serde_json::from_value::<Vec<Ultimo>>(v).map_err(|e| Fallo(e.to_string()))) {
                 bus.enviar(Accion::Ultimos(l));
             }
@@ -195,7 +195,7 @@ impl App {
         let Some(canal) = self.canal.clone() else { return };
         self.cargando_mas |= antes.is_some();
         let (api, bus, hay) = (self.api.clone(), self.bus.clone(), self.conocidos());
-        tokio::spawn(async move {
+        lanzar(async move {
             let tramo: Vec<_> = antes.map(|a| ("id", format!("lt.{a}"))).into_iter().collect();
             let r = traer(&api, &canal, &tramo, PAGINA, &hay).await;
             bus.enviar(Accion::Pagina(canal, antes, r));
@@ -373,12 +373,15 @@ impl App {
         self.pintar();
     }
     /// Las conversaciones, la última primero, y los amigos con los que aún no se ha hablado.
-    pub fn directos(&self) -> (Vec<(&Canal, &str, &Ultimo)>, Vec<&str>) {
+    pub fn directos(&self) -> (Vec<(&Canal, &str, Option<&Ultimo>)>, Vec<&str>) {
         let mut l: Vec<_> = self.canales.values().filter(|c| c.server_id.is_none()).filter_map(|c| {
+            if c.es_grupo() {
+                return Some((c, "", self.ultimos.get(&c.id)));
+            }
             let u = if c.dm_a.as_ref() == Some(&self.yo.id) { &c.dm_b } else { &c.dm_a }.as_deref()?;
-            Some((c, u, self.ultimos.get(&c.id)?))
+            Some((c, u, Some(self.ultimos.get(&c.id)?)))
         }).collect();
-        l.sort_by_key(|x| std::cmp::Reverse(x.2.id));
+        l.sort_by_key(|x| std::cmp::Reverse(x.2.map_or(i64::MAX, |m| m.id)));
         let hablados: HashSet<&str> = l.iter().map(|x| x.1).collect();
         let resto = self.amistades.iter().filter(|a| a.accepted).map(|a| a.otro(&self.yo.id)).filter(|u| !hablados.contains(u)).collect();
         (l, resto)
@@ -478,7 +481,7 @@ impl App {
     }
     fn traer_hallados(&self, q: Vec<(&'static str, String)>) {
         let (api, bus, hay) = (self.api.clone(), self.bus.clone(), self.conocidos());
-        tokio::spawn(async move {
+        lanzar(async move {
             let q: Vec<(&str, &str)> = q.iter().map(|x| (x.0, x.1.as_str())).collect();
             let r = async {
                 let m: Vec<Mensaje> = api.leer("messages", &q).await?;

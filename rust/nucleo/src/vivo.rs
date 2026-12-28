@@ -1,9 +1,7 @@
-use crate::{api::Api, url};
-use futures_util::{SinkExt, StreamExt};
+use crate::{api::Api, enchufe, reloj::{self, Duration, Instant}, url};
 use serde_json::{json, Value};
-use std::{collections::HashMap, sync::Arc, time::Duration};
-use tokio::{sync::mpsc::{UnboundedReceiver, UnboundedSender}, time::Instant};
-use tokio_tungstenite::{connect_async, tungstenite::Message};
+use std::{collections::HashMap, sync::Arc};
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
 /// El servidor cierra el canal a quien se anuncia más de 5 veces en 30 s: se envía menos y siempre lo último.
 const CUPO: f32 = 4.0;
@@ -79,7 +77,7 @@ impl Canal {
     fn new(config: Value) -> Self {
         Self { config, anuncio: None, contado: None, num: 0, unido: false, cupo: CUPO, cuando: Instant::now(), volver: None, fallos: 0 }
     }
-    fn entrar(&mut self, nombre: &str, token: &str, num: u64) -> Message {
+    fn entrar(&mut self, nombre: &str, token: &str, num: u64) -> String {
         (self.num, self.unido, self.volver) = (num, false, None);
         paquete(nombre, "phx_join", json!({"config": self.config, "access_token": token}), num, num)
     }
@@ -102,8 +100,8 @@ impl Canal {
     }
 }
 
-fn paquete(canal: &str, evento: &str, datos: Value, num: u64, union: u64) -> Message {
-    Message::text(json!({"topic": format!("realtime:{canal}"), "event": evento, "payload": datos, "ref": num.to_string(), "join_ref": union.to_string()}).to_string())
+fn paquete(canal: &str, evento: &str, datos: Value, num: u64, union: u64) -> String {
+    json!({"topic": format!("realtime:{canal}"), "event": evento, "payload": datos, "ref": num.to_string(), "join_ref": union.to_string()}).to_string()
 }
 fn presencia(d: &Option<Value>) -> Value {
     match d {
@@ -121,17 +119,15 @@ pub async fn mantener(api: Arc<Api>, mut ordenes: UnboundedReceiver<Orden>, suce
     loop {
         let conexion = async {
             let t = api.token().await.ok()?;
-            let c = tokio::time::timeout(Duration::from_secs(15), connect_async(&dir)).await.ok()?.ok()?;
-            Some((t, c.0))
+            Some((t, reloj::timeout(Duration::from_secs(15), enchufe::conectar(&dir)).await.ok()??))
         };
-        if let Some((mut token, ws)) = conexion.await {
-            let (mut sale, mut entra) = ws.split();
-            let mut pulso = tokio::time::interval(Duration::from_secs(25));
+        if let Some((mut token, (mut sale, mut entra))) = conexion.await {
+            let mut pulso = reloj::pulso(Duration::from_secs(25));
             let mut vivo = true;
             let mut bien = true;
             for (n, c) in canales.iter_mut() {
                 num += 1;
-                bien &= sale.send(c.entrar(n, &token, num)).await.is_ok();
+                bien &= sale.enviar(c.entrar(n, &token, num)).await;
             }
             if bien {
                 espera = 1;
@@ -142,7 +138,7 @@ pub async fn mantener(api: Arc<Api>, mut ordenes: UnboundedReceiver<Orden>, suce
                 let toca = canales.values().filter_map(|c| c.volver.or_else(|| c.turno())).min();
                 tokio::select! {
                     o = ordenes.recv() => {
-                        let Some(o) = o else { let _ = sale.close().await; return };
+                        let Some(o) = o else { sale.cerrar().await; return };
                         let m = match o {
                             Orden::Unir { canal, config } => {
                                 let mut c = Canal::new(config);
@@ -158,38 +154,38 @@ pub async fn mantener(api: Arc<Api>, mut ordenes: UnboundedReceiver<Orden>, suce
                             Orden::Emitir { canal, evento, datos } => canales.get(&canal).map(|x|
                                 paquete(&canal, "broadcast", json!({"type": "broadcast", "event": evento, "payload": datos}), num, x.num)),
                         };
-                        if let Some(m) = m { bien = sale.send(m).await.is_ok(); }
+                        if let Some(m) = m { bien = sale.enviar(m).await; }
                     }
-                    _ = tokio::time::sleep_until(toca.unwrap_or_else(Instant::now)), if toca.is_some() => {
+                    _ = reloj::sleep(toca.map_or(Duration::ZERO, |t| t.saturating_duration_since(Instant::now()))), if toca.is_some() => {
                         let ahora = Instant::now();
                         for (n, c) in canales.iter_mut() {
                             num += 1;
                             if c.volver.is_some_and(|t| t <= ahora) {
                                 if let Ok(t) = api.token().await { token = t }
-                                bien &= sale.send(c.entrar(n, &token, num)).await.is_ok();
+                                bien &= sale.enviar(c.entrar(n, &token, num)).await;
                             } else if c.turno().is_some_and(|t| t <= ahora) {
                                 c.gastar(ahora);
-                                bien &= sale.send(paquete(n, "presence", presencia(&c.anuncio), num, c.num)).await.is_ok();
+                                bien &= sale.enviar(paquete(n, "presence", presencia(&c.anuncio), num, c.num)).await;
                             }
                         }
                     }
                     _ = pulso.tick() => {
                         if !vivo { break }
                         vivo = false;
-                        bien = sale.send(Message::text(json!({"topic": "phoenix", "event": "heartbeat", "payload": {}, "ref": num.to_string()}).to_string())).await.is_ok();
+                        bien = sale.enviar(json!({"topic": "phoenix", "event": "heartbeat", "payload": {}, "ref": num.to_string()}).to_string()).await;
                         if let Ok(t) = api.token().await {
                             if t != token {
                                 token = t;
                                 for (n, c) in &canales {
-                                    bien &= sale.send(paquete(n, "access_token", json!({"access_token": token}), num, c.num)).await.is_ok();
+                                    bien &= sale.enviar(paquete(n, "access_token", json!({"access_token": token}), num, c.num)).await;
                                 }
                             }
                         }
                     }
-                    m = entra.next() => {
-                        let Some(Ok(m)) = m else { break };
+                    m = entra.siguiente() => {
+                        let Some(m) = m else { break };
                         vivo = true;
-                        let Ok(mut v) = m.to_text().map_err(drop).and_then(|t| serde_json::from_str::<Value>(t).map_err(drop)) else { continue };
+                        let Ok(mut v) = serde_json::from_str::<Value>(&m) else { continue };
                         let s = match interpretar(&mut v) {
                             None => continue,
                             Some(Llega::Suceso(s)) => s,
@@ -219,7 +215,7 @@ pub async fn mantener(api: Arc<Api>, mut ordenes: UnboundedReceiver<Orden>, suce
         let fin = Instant::now() + Duration::from_secs(espera);
         espera = (espera * 2).min(30);
         loop {
-            match tokio::time::timeout_at(fin, ordenes.recv()).await {
+            match reloj::timeout(fin.saturating_duration_since(Instant::now()), ordenes.recv()).await {
                 Err(_) => break,
                 Ok(None) => return,
                 Ok(Some(Orden::Unir { canal, config })) => {

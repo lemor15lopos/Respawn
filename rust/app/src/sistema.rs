@@ -1,19 +1,20 @@
-#[cfg(not(target_os = "android"))]
+#[cfg(not(web))]
+use std::path::PathBuf;
+#[cfg(not(any(web, target_os = "android")))]
 use std::{
     io::{Read, Write},
     net::{Ipv4Addr, TcpListener, TcpStream},
-    path::PathBuf,
     time::Duration,
 };
 
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(web, target_os = "android")))]
 fn puerto() -> u16 {
     if cfg!(feature = "prueba") { std::env::var("RESPAWN_PUERTO").ok().and_then(|p| p.parse().ok()).unwrap_or(47654) } else { 47653 }
 }
 
 #[cfg(target_os = "android")]
 pub use crate::android::carpeta;
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(web, target_os = "android")))]
 pub fn carpeta() -> PathBuf {
     let c = std::env::var_os("RESPAWN_DATOS")
         .map(PathBuf::from)
@@ -23,7 +24,7 @@ pub fn carpeta() -> PathBuf {
     c
 }
 
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(web, target_os = "android")))]
 /// Si ya hay un Respawn abierto le pasa el mensaje y devuelve None.
 pub fn unico(mensaje: &str) -> Option<Option<TcpListener>> {
     if let Ok(l) = TcpListener::bind((Ipv4Addr::LOCALHOST, puerto())) {
@@ -40,7 +41,7 @@ pub fn unico(mensaje: &str) -> Option<Option<TcpListener>> {
     if hecho.unwrap_or(false) { None } else { Some(None) }
 }
 
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(web, target_os = "android")))]
 pub fn escuchar(l: TcpListener, hacer: impl Fn(String) + Send + 'static) {
     std::thread::spawn(move || {
         for s in l.incoming().flatten() {
@@ -225,7 +226,7 @@ mod so {
             .show();
     }
 }
-#[cfg(not(any(windows, target_os = "android")))]
+#[cfg(not(any(windows, web, target_os = "android")))]
 mod so {
     pub fn cifrar(b: &[u8]) -> Option<Vec<u8>> {
         Some(b.to_vec())
@@ -250,7 +251,7 @@ mod so {
     }
     pub fn notificar(_: &str, _: &str, _: &str, _: bool, _: impl Fn(&str) + Send + 'static) {}
 }
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(web, target_os = "android")))]
 mod comun {
     use std::path::PathBuf;
 
@@ -278,7 +279,7 @@ mod comun {
         true
     }
 }
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(web, target_os = "android")))]
 pub use comun::*;
 #[cfg(target_os = "android")]
 mod so {
@@ -345,4 +346,16 @@ mod so {
         pedir("guardar", &p.to_string_lossy(), nombre, tipo) == "1"
     }
 }
+#[cfg(web)]
+pub use crate::web::sistema::*;
+#[cfg(not(web))]
 pub use so::*;
+
+#[cfg(not(web))]
+pub async fn pedir_archivos(titulo: &'static str, tipos: &'static [&'static str], varios: bool) -> Vec<PathBuf> {
+    nucleo::reloj::aparte(move || elegir(titulo, tipos, varios)).await.unwrap_or_default()
+}
+#[cfg(not(web))]
+pub fn recordado(p: &std::path::Path) -> Option<Vec<u8>> {
+    crate::disco::leer(p)
+}

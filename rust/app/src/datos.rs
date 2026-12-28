@@ -14,6 +14,7 @@ pub struct Perfil {
     pub banner_path: Option<String>,
     pub banner_color: String,
     pub frame: String,
+    pub created_at: String,
 }
 impl Perfil {
     pub fn cara(&self) -> &str {
@@ -32,6 +33,8 @@ pub struct Amistad {
     pub requester: String,
     pub addressee: String,
     pub accepted: bool,
+    #[serde(default)]
+    pub since: Option<String>,
 }
 impl Amistad {
     pub fn otro(&self, yo: &str) -> &str {
@@ -71,9 +74,22 @@ pub struct Canal {
     pub kind: String,
     pub slowmode: i64,
     pub tts: bool,
+    pub title: String,
+    pub icon_path: Option<String>,
+    pub owner: Option<String>,
+}
+#[derive(Deserialize)]
+pub struct EnGrupo {
+    pub id: i64,
+    pub channel_id: String,
+    pub user_id: String,
 }
 pub const VOZ: &str = "🔊";
 impl Canal {
+    /// Una conversación de varios amigos, sin servidor.
+    pub fn es_grupo(&self) -> bool {
+        self.server_id.is_none() && self.dm_a.is_none() && self.dm_b.is_none()
+    }
     pub fn voz(&self) -> bool {
         self.kind == "voz" || self.name.starts_with(VOZ)
     }
@@ -227,6 +243,11 @@ pub struct Guardado {
     pub tecla: u32,
     pub umbral: u32,
     pub sin_sonido: bool,
+    /// Los sonidos sueltos que no se quieren oír.
+    pub callados: std::collections::HashSet<String>,
+    /// Los avisos dicen quién escribe, pero no qué.
+    pub sin_texto: bool,
+    pub guia: bool,
 }
 impl Guardado {
     pub fn tecla_de_hablar(&self) -> u32 {

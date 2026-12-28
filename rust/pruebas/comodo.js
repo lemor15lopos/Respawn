@@ -1,4 +1,4 @@
-const { App, ver, sql, espera, probar, fs, path } = require("./comun");
+const { App, WEB, ver, sql, espera, probar, fs, path } = require("./comun");
 
 async function elige(a, menu, ...opciones) {
   await a.di("menu " + menu);
@@ -43,8 +43,10 @@ probar(async () => {
   await sql("alter table public.messages disable trigger user"); await sql("insert into public.messages(channel_id,user_id,content) select c.id,$1,'viejo '||g from (select id from public.channels where server_id is null limit 1) c, generate_series(0,89) g order by g", [B]); await sql("alter table public.messages enable trigger user");
   await ana.di("servidor Los Pixeles"); await ana.hasta("vuelve al servidor", v => v.lista.includes("charla")); await ana.di("servidor "); await ana.hasta("y a los privados", v => v.lista.some(x => x.startsWith("bru"))); await espera(300); await ana.di("fila " + (await ana.ver()).lista.find(x => x.startsWith("bru")).replace(/[*(•].*/, "")); v = await ana.hasta("página de mensajes", v => v.mensajes.at(-1) === "bru: viejo 89"); const antes = v.mensajes.length; await ana.di("mas"); await ana.hasta("carga los anteriores", v => v.mensajes.length > antes, 6000).catch(() => 0); await ana.foto("antiguos");
 
+  if (!WEB) {
   fs.writeFileSync(path.join(ana.datos, "juego.txt"), "Rocket League"); await ana.hasta("pregunta si enseñar el juego", v => v.dialogoTitulo === "¿Enseñar a qué juegas?", 6000); await ana.foto("juego"); await ana.di("pulsar jugar:si"); await bru.di("servidor Los Pixeles"); await bru.hasta("bru ve a qué juega", v => v.previas.some(m => m.includes("Rocket League")), 9000); await bru.foto("jugando");
   fs.unlinkSync(path.join(ana.datos, "juego.txt")); await bru.hasta("y cuando deja de jugar", v => !v.previas.some(m => m.includes("Rocket League")), 9000);
+  }
 
   await ana.di("pulsar abrir:voz"); v = await ana.hasta("ajustes de voz", v => v.dialogo && v.campos.some(c => c.startsWith("opcion|modo")) && v.campos.some(c => c.includes("umbral"))); await espera(300); await ana.foto("voz"); await ana.di("campo modo=1"); await ana.di("campo umbral=12"); await ana.di("pulsar voz-guardar"); await ana.di("pulsar abrir:voz"); await ana.hasta("se guarda", v => v.campos.some(c => /^opcion\|modo.*\|1$/.test(c)) || v.campos.some(c => c.startsWith("opcion|modo"))); await ana.di("cerrar");
   await ana.di("pulsar abrir:avisos"); await espera(300); await ana.foto("avisos"); await ana.di("pulsar abrir:yo"); await espera(400); await ana.foto("perfil"); await ana.di("cerrar");

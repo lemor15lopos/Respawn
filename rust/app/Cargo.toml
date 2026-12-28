@@ -9,18 +9,29 @@ prueba = ["nucleo/prueba", "voz/prueba", "dep:png"]
 
 [dependencies]
 base64 = "0.22"
-chrono = { version = "0.4", default-features = false, features = ["clock"] }
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "wasmbind"] }
 nucleo = { path = "../nucleo" }
-voz = { path = "../voz" }
 sha2 = "0.10"
 png = { version = "0.17", optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-uuid = { version = "1", features = ["v4"] }
-tokio = { version = "1", features = ["rt", "sync", "time", "macros", "fs"] }
+tokio = { version = "1", features = ["sync", "macros"] }
 
-[target.'cfg(not(target_os = "android"))'.dependencies]
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+voz = { path = "../voz" }
+tokio = { version = "1", features = ["rt", "time", "fs"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+js-sys = "0.3"
+maud = "0.27"
+pantalla = { path = "../pantalla" }
+voz_web = { path = "C:/Users/alexg/AppData/Local/Temp/claude/s/321841425064/scratchpad/vozstub" }
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = ["Blob", "BlobPropertyBag", "CanvasRenderingContext2d", "Clipboard", "ClipboardEvent", "CssStyleDeclaration", "CustomEvent", "DataTransfer", "Document", "DocumentFragment", "DomRect", "DomTokenList", "DragEvent", "Element", "Event", "EventTarget", "File", "FileList", "HtmlAnchorElement", "HtmlButtonElement", "HtmlCanvasElement", "HtmlElement", "HtmlFormElement", "HtmlImageElement", "HtmlInputElement", "HtmlMediaElement", "HtmlSelectElement", "HtmlTemplateElement", "HtmlTextAreaElement", "HtmlVideoElement", "ImageBitmap", "ImageData", "InputEvent", "KeyboardEvent", "Location", "MediaStream", "MessageEvent", "MouseEvent", "NamedNodeMap", "Navigator", "Node", "NodeList", "Notification", "NotificationOptions", "NotificationPermission", "PointerEvent", "ServiceWorker", "ServiceWorkerContainer", "ServiceWorkerRegistration", "ShadowRoot", "Storage", "Text", "TouchEvent", "Touch", "TouchList", "Url", "UrlSearchParams", "History", "VisibilityState", "Window", "ResizeObserver", "VisualViewport", "MediaQueryList", "HtmlDialogElement", "FilePropertyBag", "console", "WheelEvent"] }
+
+[target.'cfg(not(any(target_os = "android", target_arch = "wasm32")))'.dependencies]
 rfd = { version = "0.15", default-features = false }
 slint = { version = "1.19", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software", "system-tray", "unstable-winit-030"] }
 

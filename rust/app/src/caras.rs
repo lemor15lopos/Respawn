@@ -1,15 +1,24 @@
-use crate::{animaciones, archivos::{self, Foto}, Accion, Bus, Datos, Ventana};
-use nucleo::{api::Api, Fallo, Res};
-use slint::{ComponentHandle, Image, ModelRc, VecModel};
-use std::{cell::RefCell, collections::HashMap, path::Path, sync::Arc};
+use crate::{Accion, Bus, Datos, Ventana};
+#[cfg(not(web))]
+use crate::{animaciones, archivos::{self, Foto}};
+use nucleo::{api::Api, reloj::lanzar};
+#[cfg(not(web))]
+use nucleo::{reloj::aparte, Fallo, Res};
+#[cfg(not(web))]
+use slint::Image;
+use slint::{ComponentHandle, ModelRc, VecModel};
+#[cfg(not(web))]
+use std::path::{Path, PathBuf};
+use std::{cell::RefCell, collections::HashMap, sync::Arc};
 use tokio::sync::Semaphore;
 
 pub type Medida = (String, u32, u32, u32);
 const BARRAS: usize = 40;
 const TOPE_NOTA: usize = 1_500_000;
 
+#[cfg(not(web))]
+thread_local!(static IMAGENES: RefCell<HashMap<Medida, Image>> = RefCell::default());
 thread_local! {
-    static IMAGENES: RefCell<HashMap<Medida, Image>> = RefCell::default();
     static ONDAS: RefCell<HashMap<String, (ModelRc<f32>, f32)>> = RefCell::default();
 }
 static TURNOS: Semaphore = Semaphore::const_new(4);
@@ -18,12 +27,14 @@ pub fn tiempo(s: f32) -> String {
     let s = s.max(0.0) as u32;
     format!("{}:{:02}", s / 60, s % 60)
 }
-fn valida(r: &str) -> bool {
+pub fn valida(r: &str) -> bool {
     r.len() < 200 && !r.contains("..") && r.contains('/') && r.bytes().all(|c| c.is_ascii_alphanumeric() || b"-_./".contains(&c))
 }
 
 pub fn conectar(d: &Datos, bus: &Bus) {
+    #[cfg(not(web))]
     let b = bus.clone();
+    #[cfg(not(web))]
     d.on_retrato(move |ruta, w, h, r, _| {
         if !valida(&ruta) || !(1..=2000).contains(&w) || !(1..=2000).contains(&h) {
             return Image::default();
@@ -68,8 +79,13 @@ fn otra(v: &Ventana) {
     d.set_version(d.get_version() + 1);
 }
 
+#[cfg(web)]
+pub use crate::web::lienzo::lista;
+#[cfg(web)]
+pub fn traer_cara(_: Arc<Api>, _: Bus, _: Medida) {}
+#[cfg(not(web))]
 pub fn traer_cara(api: Arc<Api>, bus: Bus, k: Medida) {
-    tokio::spawn(async move {
+    lanzar(async move {
         let Ok(_t) = TURNOS.acquire().await else { return };
         let datos = match k.0.as_str() {
             crate::datos::CARA_BOT => Ok(include_bytes!("../ui/bot.png").to_vec()),
@@ -80,7 +96,7 @@ pub fn traer_cara(api: Arc<Api>, bus: Bus, k: Medida) {
             Ok(b) => {
                 let (w, h, r) = (k.1, k.2, k.3);
                 let (k, bus) = (animaciones::clave(&k), bus.clone());
-                tokio::task::spawn_blocking(move || {
+                aparte(move || {
                     if let Some(l) = animaciones::leer(&b, |i| redondear(i, w, h, r)) {
                         animaciones::poner(&bus, k, l);
                     }
@@ -99,10 +115,10 @@ pub fn traer_cara(api: Arc<Api>, bus: Bus, k: Medida) {
     });
 }
 pub fn traer_onda(api: Arc<Api>, bus: Bus, ruta: String) {
-    tokio::spawn(async move {
+    lanzar(async move {
         let Ok(_t) = TURNOS.acquire().await else { return };
         let Ok(b) = api.bajar("archivos", &ruta, TOPE_NOTA).await else { return };
-        if let Some(x) = tokio::task::spawn_blocking(move || voz::notas::leer(&b)).await.ok().flatten() {
+        if let Some(x) = crate::oido::leer(b).await {
             poner_onda(&bus, ruta, &x);
         }
     });
@@ -122,9 +138,11 @@ fn barras(x: &[f32]) -> Vec<f32> {
     l.iter().map(|v| (v / m).sqrt()).collect()
 }
 
+#[cfg(not(web))]
 fn recortada(b: Vec<u8>, w: u32, h: u32, r: u32) -> Option<Foto> {
     redondear(archivos::abrir(b)?, w, h, r)
 }
+#[cfg(not(web))]
 fn redondear(i: image::DynamicImage, w: u32, h: u32, r: u32) -> Option<Foto> {
     let mut i = i.resize_to_fill(w, h, image::imageops::FilterType::CatmullRom).into_rgba8();
     let r = r.min(w / 2).min(h / 2) as f32;
@@ -138,8 +156,13 @@ fn redondear(i: image::DynamicImage, w: u32, h: u32, r: u32) -> Option<Foto> {
     }
     Some(Foto::clone_from_slice(&i, w, h))
 }
+#[cfg(not(web))]
+pub async fn lista(p: PathBuf, w: u32, h: u32, e: (f32, f32, f32)) -> Res<(&'static str, Vec<u8>)> {
+    aparte(move || preparar(&p, w, h, e)).await.map_err(|_| Fallo("No se pudo leer esa imagen".into()))?
+}
 /// Devuelve la extensión y la imagen lista para subir
 /// `e` es el encuadre: centro (de 0 a 1) y aumento.
+#[cfg(not(web))]
 pub fn preparar(p: &Path, w: u32, h: u32, e: (f32, f32, f32)) -> Res<(&'static str, Vec<u8>)> {
     let mal = || Fallo("No se pudo leer esa imagen".into());
     if std::fs::metadata(p).map_err(|_| mal())?.len() > 25 << 20 {
