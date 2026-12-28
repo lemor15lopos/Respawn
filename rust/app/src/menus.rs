@@ -84,7 +84,7 @@ impl App {
         }
         c.corte = true;
         if modera || (escribe && self.detalle.is_none()) {
-            c.pon(format!("fijar:{id}"), if m.pinned { "Quitar de fijados" } else { "Fijar el mensaje" }, "fijar");
+            c.pon(format!("fijar:{id}"), if m.pinned { "Quitar de fijados" } else { if self.detalle.is_some() { "Fijar en el canal" } else { "Fijar el mensaje" } }, "fijar");
         }
         c.pon(format!("sin-leer:{id}"), "Marcar como no leído", "chat");
         if !mio {

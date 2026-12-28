@@ -4873,7 +4873,6 @@ dependencies = [
  "tauri-winrt-notification",
  "tokio",
  "voz",
- "voz_web",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
@@ -6521,15 +6520,6 @@ dependencies = [
  "wasm-bindgen-futures",
  "web-sys",
  "windows",
-]
-
-[[package]]
-name = "voz_web"
-version = "0.0.1"
-dependencies = [
- "serde_json",
- "tokio",
- "web-sys",
 ]
 
 [[package]]

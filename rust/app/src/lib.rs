@@ -1,8 +1,6 @@
 #![allow(clippy::unit_arg)]
 #[cfg(web)]
 extern crate pantalla as slint;
-#[cfg(web)]
-extern crate voz_web as voz;
 
 #[cfg(not(web))]
 mod actualizar;
