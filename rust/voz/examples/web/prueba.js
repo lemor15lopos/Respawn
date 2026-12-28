@@ -105,11 +105,12 @@ const pruebas = {
     n = 0; await b.evaluate(() => p.encender("cam")); await hasta("y desde el otro lado", () => ve(a, "cam-" + b.ses), 15000); s.retira = null; await hasta("la voz sigue", () => oye(a, [1400]));
   },
   async vuelve(s) {
-    let [a, b] = await Promise.all([s.abrir(0), s.abrir(2)]); await s.juntar(a, b); await hasta("se oyen", () => oye(a, [1400])); await hasta("se oyen", () => oye(b, [500]));
+    const [a, b] = await Promise.all([s.abrir(0), s.abrir(2)]), cdp = await Promise.all([a, b].map(p => p.context().newCDPSession(p)));
+    const red = x => Promise.all(cdp.map(async c => { await c.send("Network.enable"); await c.send("Network.emulateNetworkConditions", { offline: false, latency: 1, downloadThroughput: 1e9, uploadThroughput: 1e9, packetLoss: x }); })); await red(0);
+    await s.juntar(a, b); await hasta("se oyen", () => oye(a, [1400])); await hasta("se oyen", () => oye(b, [500]));
     for (const [p, o, t] of [[a, b, 500], [b, a, 1400]]) { await p.evaluate(() => { window.p.free(); }); await espera(300); await p.evaluate(([s, o]) => { entrar(s); window.p.par(o); }, [p.ses, o.ses]); await hasta(p.i + " empieza de cero y se le oye", () => oye(o, [t]), 15000); await hasta(p.i + " oye al otro", () => oye(p, [t === 500 ? 1400 : 500]), 15000); }
     ver("una sola conexión viva", await a.evaluate(() => pcs.filter(p => p.connectionState !== "closed").length) === 1 && await b.evaluate(() => pcs.filter(p => p.connectionState !== "closed").length) === 1);
-    await a.evaluate(() => { const p = pcs.at(-1); p.restartIce ? 0 : 0; }); await b.evaluate(() => pcs.at(-1).restartIce()); await espera(1500); await hasta("tras reiniciar los caminos", () => oye(a, [1400]));
-    const cdp = await Promise.all([a, b].map(p => p.context().newCDPSession(p))); const red = x => Promise.all(cdp.map(async c => { await c.send("Network.enable"); await c.send("Network.emulateNetworkConditions", { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1, packetLoss: x }); }));
+    await b.evaluate(() => pcs.at(-1).restartIce()); await espera(1500); await hasta("tras reiniciar los caminos", () => oye(a, [1400]));
     await red(100); await hasta("se nota el corte", async () => await a.evaluate(() => Object.values(unidos)[0]) === false || await a.evaluate(() => pcs.at(-1).connectionState), 20000); await espera(3000); await red(0); await hasta("y vuelve solo", async () => await unidos(a, 1) === true && await unidos(b, 1) === true && oye(a, [1400]), 40000);
   },
   async teclas(s) {
