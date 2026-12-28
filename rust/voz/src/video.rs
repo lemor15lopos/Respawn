@@ -18,6 +18,8 @@ pub enum Que {
     Cam,
     Pan,
 }
+/// Puesto del sonido de la pantalla, detrás de `Que`.
+pub const SON: usize = 2;
 #[derive(Clone, Copy)]
 pub struct Calidad {
     pub ancho: u32,
@@ -52,7 +54,10 @@ pub(crate) type Imagenes = Box<dyn FnMut(&mut Vec<u8>) -> Option<(usize, usize)>
 
 pub struct Emisor {
     pub tramas: broadcast::Sender<TramaV>,
-    pub quiere: watch::Sender<[bool; 2]>,
+    /// Sonido de lo que se comparte, en Opus.
+    pub sonido: broadcast::Sender<crate::audio::Trama>,
+    /// Cámara, pantalla y sonido de la pantalla.
+    pub quiere: watch::Sender<[bool; 3]>,
     pub clave: [AtomicBool; 2],
     /// Anchura a la que se ven las imágenes, para no preparar más píxeles de los necesarios.
     pub anchura: Arc<AtomicU32>,
@@ -71,7 +76,7 @@ pub struct Emisor {
 impl Emisor {
     pub fn new(pintor: Pintor) -> Arc<Self> {
         Arc::new(Self {
-            tramas: broadcast::channel(64).0, quiere: watch::channel([false; 2]).0, clave: Default::default(), anchura: Arc::new(AtomicU32::new(960)), pintor, calidad: Mutex::new(Calidad { ancho: 1920, alto: 1080, fps: 30, bits: 5_000_000, fluida: true }),
+            tramas: broadcast::channel(64).0, sonido: broadcast::channel(64).0, quiere: watch::channel([false; 3]).0, clave: Default::default(), anchura: Arc::new(AtomicU32::new(960)), pintor, calidad: Mutex::new(Calidad { ancho: 1920, alto: 1080, fps: 30, bits: 5_000_000, fluida: true }),
             elegida: Default::default(), version: AtomicU32::new(0), cerrada: AtomicBool::new(false), tope: AtomicU32::new(0), nacido: Instant::now(),
         })
     }
@@ -79,7 +84,12 @@ impl Emisor {
         self.quiere.borrow()[q as usize]
     }
     pub fn apagar(&self, q: Que) {
-        self.quiere.send_if_modified(|v| std::mem::replace(&mut v[q as usize], false));
+        self.quiere.send_if_modified(|v| {
+            if q == Que::Pan {
+                v[SON] = false;
+            }
+            std::mem::replace(&mut v[q as usize], false)
+        });
     }
     /// Empieza a capturar. Devuelve false si no hay cámara o no se puede capturar.
     pub fn encender(self: &Arc<Self>, q: Que, flujo: String) -> bool {
@@ -111,6 +121,46 @@ fn camara() -> Option<Imagenes> {
     return crate::win::camara::Camara::abrir().ok().map(|mut c| Box::new(move |b: &mut Vec<u8>| c.foto(b)) as Imagenes);
     #[cfg(not(any(windows, feature = "prueba")))]
     None
+}
+
+/// Envía el sonido de lo que se comparte mientras dure y se haya pedido.
+#[cfg(windows)]
+pub(crate) fn sonar(e: Arc<Emisor>) {
+    while e.activo(Que::Pan) {
+        let (version, (id, con)) = (e.version.load(Relaxed), e.elegida.lock().unwrap().clone());
+        let sigue = || e.activo(Que::Pan) && e.version.load(Relaxed) == version;
+        let real = !cfg!(feature = "prueba") || std::env::var_os("SONIDO_REAL").is_some();
+        let abierta = if con && real { crate::win::sonido::Escucha::abrir(&id).inspect_err(|x| eprintln!("sonido: {x}")).ok() } else { None };
+        let suena = con && (abierta.is_some() || !real);
+        e.quiere.send_if_modified(|v| v[Que::Pan as usize] && std::mem::replace(&mut v[SON], suena) != suena);
+        let Some(mut opus) = opus_pure::OpusEncoder::new(48_000, 2, opus_pure::Application::Audio).ok().filter(|_| suena) else {
+            while sigue() {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            continue;
+        };
+        opus.bitrate_bps = 128_000;
+        let (mut junta, mut callado, mut n) = (Vec::<f32>::new(), 0u32, 0u64);
+        while sigue() {
+            std::thread::sleep(Duration::from_millis(10));
+            match &abierta {
+                Some(a) if a.leer(&mut junta).is_err() => break,
+                Some(_) => {}
+                None => junta.extend((0..960).map(|i| ((n * 960 + i) as f32 / 2.0 * 330.0 * std::f32::consts::TAU / 48_000.0).sin() * 0.2)),
+            }
+            n += 1;
+            while junta.len() >= 1920 {
+                let x: Vec<f32> = junta.drain(..1920).collect();
+                callado = if x.iter().all(|s| s.abs() < 1e-4) { callado + 1 } else { 0 };
+                let mut b = [0u8; 1275];
+                if callado < 5 || callado % 50 == 0 {
+                    if let Ok(k) = opus.encode(&x, 960, &mut b) {
+                        let _ = e.sonido.send((b[..k].into(), e.nacido.elapsed().as_millis() as u64 * 48));
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// Envía la cámara hasta que se apague o deje de dar imagen.

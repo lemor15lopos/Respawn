@@ -19,12 +19,15 @@ pub const HZ: u32 = 48_000;
 pub const PASO: usize = 480;
 const LLENO: usize = PASO * 6;
 const TOPE: usize = PASO * 25;
+/// Delante de la sesión, en las pistas con el sonido de una pantalla.
+pub const PAN: &str = "pan:";
 
 #[derive(Default)]
 struct Pista {
     cola: VecDeque<f32>,
     suena: bool,
     nivel: f32,
+    ultima: Option<Instant>,
 }
 #[derive(Default)]
 pub struct Mesa {
@@ -47,6 +50,7 @@ impl Mesa {
     pub fn meter(&self, pista: &str, x: &[f32]) {
         let mut p = self.pistas.lock().unwrap();
         let p = p.entry(pista.into()).or_default();
+        p.ultima = Some(Instant::now());
         p.nivel = pico(x).max(p.nivel * 0.8);
         p.cola.extend(x);
         if p.cola.len() > TOPE {
@@ -54,7 +58,12 @@ impl Mesa {
         }
     }
     pub fn quitar(&self, ses: &str) {
-        self.pistas.lock().unwrap().retain(|k, _| k.split('/').next() != Some(ses));
+        self.pistas.lock().unwrap().retain(|k, _| k.split('/').next().map(|k| k.trim_start_matches(PAN)) != Some(ses));
+    }
+    /// Si llega sonido de lo que comparte esa persona.
+    pub fn pantalla_suena(&self, ses: &str) -> bool {
+        let q = format!("{PAN}{ses}/");
+        self.pistas.lock().unwrap().iter().any(|(k, p)| k.starts_with(&q) && p.ultima.is_some_and(|t| t.elapsed() < Duration::from_secs(3)))
     }
     pub fn volumen(&self, ses: &str, v: f32) {
         self.volumen.lock().unwrap().insert(ses.into(), v.clamp(0.0, 4.0));
@@ -62,7 +71,7 @@ impl Mesa {
     /// Nivel propio (clave vacía) y de cada sesión.
     pub fn niveles(&self) -> HashMap<String, f32> {
         let mut n = HashMap::from([(String::new(), f32::from_bits(self.nivel.load(Relaxed)))]);
-        for (k, p) in self.pistas.lock().unwrap().iter_mut() {
+        for (k, p) in self.pistas.lock().unwrap().iter_mut().filter(|(k, _)| !k.starts_with(PAN)) {
             let v = n.entry(k.split('/').next().unwrap_or_default().into()).or_insert(0.0);
             *v = v.max(p.nivel);
             p.nivel *= 0.7;

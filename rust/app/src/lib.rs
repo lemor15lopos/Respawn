@@ -87,7 +87,7 @@ impl Bus {
             f.clear();
             for c in campos {
                 let v = match c.tipo.as_str() {
-                    "texto" | "area" | "color" | "barra" => c.valor.to_string(),
+                    "texto" | "area" | "color" | "barra" | "fuentes" => c.valor.to_string(),
                     "casilla" => if c.marcado { "1" } else { "0" }.into(),
                     "lista" | "opcion" => c.indice.to_string(),
                     _ => continue,

@@ -7,6 +7,7 @@ pub mod deco;
 pub mod gpu;
 pub mod muestra;
 pub mod recibe;
+pub mod sonido;
 pub mod transmite;
 
 #[cfg(test)]

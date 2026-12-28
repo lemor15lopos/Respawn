@@ -166,9 +166,11 @@ fn abrir(e: &Emisor, g: Option<&Arc<Gpu>>, c: &Calidad) -> Option<Captura> {
     Captura::abrir(&id, g, (c.ancho, c.alto), c.fps)
 }
 /// Da por empezado el envío: ya hay una imagen.
-fn empieza(e: &Emisor, l: &mut Option<Sender<bool>>) {
+fn empieza(e: &Arc<Emisor>, l: &mut Option<Sender<bool>>) {
     if let Some(l) = l.take() {
         e.quiere.send_modify(|v| v[Que::Pan as usize] = true);
+        let x = e.clone();
+        std::thread::spawn(move || crate::video::sonar(x));
         let _ = l.send(true);
     }
 }

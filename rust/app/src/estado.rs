@@ -1238,10 +1238,28 @@ impl App {
                         self.personalizar();
                     }
                     "voz" => return self.ajustes_voz().await,
-                    "compartir" => self.dialogo("Compartir pantalla", vec![], 0, vec![lista("calidad", "Calidad", &CALIDADES, &if self.guardado.calidad.is_empty() { "1080p30" } else { self.guardado.calidad.as_str() }),
-                        lista("prioridad", "Dar prioridad a", &[(false, "Fluidez (juegos y vídeos)"), (true, "Nitidez (texto y programas)")], &self.guardado.nitidez),
-                        c("nota", "", "La imagen nunca supera la resolución de tu monitor. Más calidad gasta más procesador y más subida por cada persona que te vea; si no llega, bajan solos los fotogramas."), c("boton", "compartir", "Compartir mi pantalla")]),
-                    "avisos" => self.ajustes_avisos(),
+                    "compartir" => {
+                let ya = self.llamada.as_ref().is_some_and(|l| l.en_directo());
+                self.ui(|d| {
+                    d.set_buscando_fuentes(true);
+                    d.set_fuentes(ModelRc::default());
+                });
+                self.dialogo("Compartir pantalla", vec![], 0, vec![c("fuentes", "fuente", ""), casilla("sonido", "Compartir también el sonido", !self.guardado.pantalla_muda),
+                    lista("calidad", "Calidad", &CALIDADES, &if self.guardado.calidad.is_empty() { "1080p30" } else { self.guardado.calidad.as_str() }),
+                    lista("prioridad", "Dar prioridad a", &[(false, "Fluidez (juegos y vídeos)"), (true, "Nitidez (texto y programas)")], &self.guardado.nitidez),
+                    c("boton", "compartir", if ya { "Cambiar" } else { "Compartir" })]);
+                let v = self.bus.ventana.clone();
+                std::thread::spawn(move || {
+                    let l = voz::fuentes();
+                    let _ = v.upgrade_in_event_loop(move |v| {
+                        let d = v.global::<Datos>();
+                        d.set_buscando_fuentes(false);
+                        let l: Vec<_> = l.into_iter().map(|f| crate::Origen { foto: slint::Image::from_rgba8(slint::SharedPixelBuffer::clone_from_slice(&f.rgba, f.ancho, f.alto)), id: f.id.into(), nombre: f.nombre.into(), pantalla: f.pantalla }).collect();
+                        d.set_fuentes(ModelRc::new(VecModel::from(l)));
+                    });
+                });
+            }
+            "avisos" => self.ajustes_avisos(),
                     "ir" => self.saltador(),
                     "chat" => {
                         if self.canal.is_some() {
@@ -1651,9 +1669,10 @@ impl App {
             "compartir" => {
                 self.guardado.calidad = elegido(&CALIDADES, v, "calidad").into();
                 self.guardado.nitidez = valor(v, "prioridad") == "1";
+                self.guardado.pantalla_muda = !marcado(v, "sonido");
                 self.guardar();
                 self.cerrar_dialogo();
-                return self.accion_llamada("pan").await;
+                return self.compartir(&valor(v, "fuente")).await;
             }
             "llamar" => {
                 self.hablar(x).await?;

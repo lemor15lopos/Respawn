@@ -9,10 +9,10 @@ mod video;
 #[cfg(windows)]
 mod win;
 
-use audio::{Audio, Mesa, Trama};
+use audio::{Audio, Mesa, Trama, PAN};
 pub use audio::{aparatos, elegir, hablar, limpiar, nombre_tecla, pulsada};
 pub use video::{captura, fuentes, Calidad, Cuadro, Fuente, Pintor, Que};
-use video::{Emisor, Receptor, TramaV};
+use video::{Emisor, Receptor, TramaV, SON};
 use opus_pure::{OpusDecoder, MAX_PACKET_SAMPLES};
 use serde_json::{json, Value};
 use std::{
@@ -86,6 +86,7 @@ impl Llamada {
         self.video.version.fetch_add(1, Relaxed);
     }
     /// Si se ha dejado de compartir porque se cerró la ventana.
+    #[cfg(windows)]
     pub fn cerrada(&self) -> bool {
         self.video.cerrada.swap(false, Relaxed)
     }
@@ -101,7 +102,7 @@ impl Llamada {
         }
         let (tx, rx) = unbounded_channel();
         self.pares.insert(ses.into(), tx);
-        let p = Par { yo: self.ses.clone(), ses: ses.into(), educado: self.ses.as_str() < ses, mesa: self.audio.mesa.clone(), avisos: self.avisos.clone(), redes: self.redes.clone(), pistas: HashMap::new(), mid: None, unido: false, hubo: false, video: self.video.clone(), mids: [None; 2], nuevos: [None; 2], flujos: HashMap::new(), receptores: HashMap::new(), pide: HashMap::new() };
+        let p = Par { yo: self.ses.clone(), ses: ses.into(), educado: self.ses.as_str() < ses, mesa: self.audio.mesa.clone(), avisos: self.avisos.clone(), redes: self.redes.clone(), pistas: HashMap::new(), mid: None, unido: false, hubo: false, video: self.video.clone(), mids: [None; 3], nuevos: [None; 3], flujos: HashMap::new(), receptores: HashMap::new(), pide: HashMap::new() };
         tokio::spawn(p.vivir(rx, self.audio.tramas.subscribe()));
     }
     pub fn recibir(&mut self, ses: &str, senal: Value) {
@@ -135,6 +136,14 @@ impl Llamada {
     }
     pub fn volumen(&self, ses: &str, v: f32) {
         self.audio.mesa.volumen(ses, v);
+    }
+    /// Volumen del sonido de la pantalla de esa persona, de 0 a 4.
+    pub fn volumen_pantalla(&self, ses: &str, v: f32) {
+        self.audio.mesa.volumen(&format!("{PAN}{ses}"), v);
+    }
+    /// Si su pantalla trae sonido.
+    pub fn pantalla_suena(&self, ses: &str) -> bool {
+        self.audio.mesa.pantalla_suena(ses)
     }
     pub fn niveles(&self) -> HashMap<String, f32> {
         self.audio.mesa.niveles()
@@ -238,8 +247,9 @@ struct Par {
     /// Si esta conexión ha llegado a funcionar.
     hubo: bool,
     video: Arc<Emisor>,
-    mids: [Option<(Mid, bool)>; 2],
-    nuevos: [Option<(Mid, bool)>; 2],
+    /// Lo que se envía además de la voz: cámara, pantalla y sonido de la pantalla.
+    mids: [Option<(Mid, bool)>; 3],
+    nuevos: [Option<(Mid, bool)>; 3],
     flujos: HashMap<Mid, String>,
     receptores: HashMap<Mid, (String, Receptor)>,
     pide: HashMap<Mid, Instant>,
@@ -270,7 +280,7 @@ impl Par {
         match e {
             Event::Connected => self.estado(true),
             Event::KeyframeRequest(r) => {
-                for (i, m) in self.mids.iter().enumerate() {
+                for (i, m) in self.mids[..SON].iter().enumerate() {
                     if m.is_some_and(|m| m.0 == r.mid) {
                         self.video.clave[i].store(true, Relaxed);
                     }
@@ -296,7 +306,10 @@ impl Par {
                 self.mid.get_or_insert(m.mid);
             }
             Event::MediaData(d) => {
-                let clave = format!("{}/{}", self.ses, d.mid);
+                // El sonido de una pantalla va en el mismo flujo que su vídeo.
+                let f = self.flujos.get(&d.mid);
+                let pan = self.mid != Some(d.mid) && f.is_some_and(|f| f.starts_with("pan-") || self.flujos.iter().any(|(m, g)| *m != d.mid && g == f));
+                let clave = format!("{}{}/{}", if pan { PAN } else { "" }, self.ses, d.mid);
                 if !self.pistas.contains_key(&d.mid) {
                     let Ok(opus) = OpusDecoder::new(48_000, 1) else { return };
                     self.pistas.insert(d.mid, Pista { opus, clave });
@@ -333,11 +346,11 @@ impl Par {
         let quiere = *self.video.quiere.borrow();
         self.nuevos = self.mids;
         let mut c = rtc.sdp_api();
-        for (i, q) in [Que::Cam, Que::Pan].into_iter().enumerate() {
+        for (i, (t, clase, fin)) in [("cam", MediaKind::Video, "v"), ("pan", MediaKind::Video, "v"), ("pan", MediaKind::Audio, "a")].into_iter().enumerate() {
             match self.nuevos[i] {
                 None if quiere[i] => {
-                    let f = format!("{}-{}", if q == Que::Cam { "cam" } else { "pan" }, self.yo);
-                    self.nuevos[i] = Some((c.add_media(MediaKind::Video, Direction::SendOnly, Some(f.clone()), Some(format!("{f}-v")), None), true));
+                    let f = format!("{t}-{}", self.yo);
+                    self.nuevos[i] = Some((c.add_media(clase, Direction::SendOnly, Some(f.clone()), Some(format!("{f}-{fin}")), None), true));
                 }
                 Some((m, va)) if va != quiere[i] => {
                     c.set_direction(m, if quiere[i] { Direction::SendOnly } else { Direction::Inactive });
@@ -367,7 +380,7 @@ impl Par {
         while self.intentar(&mut ordenes, &mut voz).await {
             espera = if std::mem::take(&mut self.hubo) { 1 } else { (espera * 2).min(30) };
             self.estado(false);
-            (self.mid, self.mids, self.nuevos) = (None, [None; 2], [None; 2]);
+            (self.mid, self.mids, self.nuevos) = (None, [None; 3], [None; 3]);
             self.pistas.clear();
             self.flujos.clear();
             self.receptores.clear();
@@ -382,6 +395,7 @@ impl Par {
     /// Devuelve true si la conexión se ha estropeado y hay que empezar otra.
     async fn intentar(&mut self, ordenes: &mut UnboundedReceiver<Value>, voz: &mut broadcast::Receiver<Trama>) -> bool {
         let mut video = self.video.tramas.subscribe();
+        let mut sonido = self.video.sonido.subscribe();
         let mut quiere = self.video.quiere.subscribe();
         let Ok(s) = UdpSocket::bind("0.0.0.0:0").await else { return true };
         let _ = socket2::SockRef::from(&s).set_recv_buffer_size(2 << 20);
@@ -450,6 +464,12 @@ impl Par {
                     if let (Ok(t), true) = (t, self.unido) {
                         self.enviar_video(&mut rtc, t);
                     }
+                }
+                t = sonido.recv() => {
+                    let (Ok((t, tiempo)), true, Some((m, true))) = (t, self.unido, self.mids[SON]) else { continue };
+                    let Some(w) = rtc.writer(m) else { continue };
+                    let Some(pt) = w.payload_params().next().map(|p| p.pt()) else { continue };
+                    let _ = w.write(pt, Instant::now(), MediaTime::new(tiempo, Frequency::FORTY_EIGHT_KHZ), t);
                 }
                 _ = quiere.changed() => {}
                 _ = vigia.tick() => {

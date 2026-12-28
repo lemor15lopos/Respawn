@@ -82,6 +82,9 @@ pub struct EnLlamada {
     /// De 1, bien, a 3, mal; 0 si aún no se sabe.
     red: (i32, String),
     avisado: Option<Instant>,
+    /// Volumen puesto al sonido de cada pantalla.
+    sonidos: HashMap<String, i32>,
+    suenan: HashSet<String>,
 }
 impl EnLlamada {
     pub fn en_directo(&self) -> bool {
@@ -112,11 +115,10 @@ fn pintor(bus: &Bus) -> voz::Pintor {
             let hueco = d.get_hueco_video();
             let cabe = hueco.width.min(hueco.height * c.ancho as f32 / c.alto.max(1) as f32) * v.window().scale_factor();
             ANCHURA.store(if d.get_grande().is_empty() { cabe.clamp(320.0, 1920.0) as u32 } else { w.min(2560) }, Relaxed);
+            let m = d.get_videos();
             if grande {
                 d.set_grande_foto(foto.clone());
-            }
-            let m = d.get_videos();
-            if let Some((i, mut x)) = m.iter().enumerate().find(|(_, x)| x.flujo == f.as_str()) {
+            } else if let Some((i, mut x)) = m.iter().enumerate().find(|(_, x)| x.flujo == f.as_str()) {
                 x.foto = foto.clone();
                 m.set_row_data(i, x);
             }
@@ -187,7 +189,7 @@ impl App {
         });
         self.llamada = Some(EnLlamada {
             canal: canal.into(), sala: String::new(), v, gente: HashMap::new(), unidos: HashSet::new(), ausentes: HashMap::new(), permitidos, hablan: HashSet::new(), n: 0, dentro: false,
-            mensaje: None, inicio: None, llamar: None, limite: Some(Instant::now() + Duration::from_secs(20)), contestando, sin_micro: false, emite: [false; 2], desde: None, segundos: u64::MAX, red: Default::default(), avisado: None,
+            mensaje: None, inicio: None, llamar: None, limite: Some(Instant::now() + Duration::from_secs(20)), contestando, sin_micro: false, emite: [false; 2], desde: None, segundos: u64::MAX, red: Default::default(), avisado: None, sonidos: HashMap::new(), suenan: HashSet::new(),
         });
         sistema::en_llamada(true);
         self.unir_sala(format!("llamada:{canal}"));
@@ -431,6 +433,16 @@ impl App {
                     }
                 });
             }
+            _ if a.starts_with("sonido:") => {
+                if let (Some(l), Some((f, n))) = (&mut self.llamada, a[7..].rsplit_once(':')) {
+                    let n = n.parse().unwrap_or(100).min(200);
+                    if let Some((s, _)) = l.gente.iter().find(|(_, p)| p.pan == f) {
+                        l.v.volumen_pantalla(s, n as f32 / 100.0);
+                        l.sonidos.insert(f.into(), n);
+                    }
+                    self.pintar_llamada();
+                }
+            }
             _ if a.starts_with("volumen:") => {
                 if let Some((u, n)) = a[8..].split_once(':') {
                     self.poner_volumen(u, n.parse().unwrap_or(100));
@@ -455,6 +467,13 @@ impl App {
             _ => {}
         }
         Ok(())
+    }
+    /// Empieza a compartir o, si ya se compartía, cambia de fuente sin cortar.
+    pub async fn compartir(&mut self, fuente: &str) -> Res<()> {
+        let Some(l) = &self.llamada else { return Ok(()) };
+        l.v.calidad(calidad(&self.guardado.calidad, self.guardado.nitidez, l.gente.len()));
+        l.v.compartir(fuente, !self.guardado.pantalla_muda);
+        if l.v.emite(voz::Que::Pan) { Ok(()) } else { self.accion_llamada("pan").await }
     }
     pub fn poner_volumen(&mut self, uid: &str, n: u32) {
         let n = n.min(400);
@@ -513,8 +532,14 @@ impl App {
         let niveles = l.v.niveles();
         let hablan: HashSet<String> = niveles.into_iter().filter(|(_, n)| *n > 0.03).map(|(s, _)| s).collect();
         let sin_micro = l.v.sin_micro();
-        let mut cambia = hablan != l.hablan || sin_micro != l.sin_micro;
+        let suenan: HashSet<String> = l.gente.iter().filter(|(s, p)| !p.pan.is_empty() && l.v.pantalla_suena(s)).map(|(_, p)| p.pan.clone()).collect();
+        let mut cambia = hablan != l.hablan || sin_micro != l.sin_micro || suenan != l.suenan;
+        l.suenan = suenan;
         l.v.anchura(ANCHURA.load(Relaxed));
+        #[cfg(windows)]
+        let cerrada = l.v.cerrada();
+        #[cfg(not(windows))]
+        let cerrada = false;
         let emite = [l.v.emite(voz::Que::Cam), l.v.emite(voz::Que::Pan)];
         let cuenta = emite != l.emite;
         l.emite = emite;
@@ -532,6 +557,9 @@ impl App {
         }
         if cuenta {
             self.contarme();
+        }
+        if cerrada {
+            self.avisar("Has dejado de compartir: se cerró la ventana");
         }
         if avisa {
             self.avisar("Sin micrófono: entras solo para escuchar");
@@ -607,6 +635,7 @@ impl App {
         }
         videos.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.0.cmp(&b.0)));
         let emite = l.emite;
+        let sonidos: HashMap<String, i32> = l.suenan.iter().map(|f| (f.clone(), l.sonidos.get(f).copied().unwrap_or(100))).collect();
         let titulo = self.canales.get(&l.canal).map(|c| self.titulo(c)).unwrap_or_default();
         let estado = if !l.dentro { "Conectando…" } else if l.mensaje.is_some() && l.inicio.is_none() { "Llamando…" } else if l.gente.is_empty() && l.desde.is_none() { "Esperando a alguien" } else { "En llamada" };
         let canal = l.canal.clone();
@@ -629,9 +658,10 @@ impl App {
                 if !d.get_grande().is_empty() && !videos.iter().any(|v| v.0 == d.get_grande().as_str()) {
                     d.set_grande("".into());
                 }
-                let l: Vec<Video> = videos.into_iter().map(|(f, n, _)| Video { foto: m.get(&f).cloned().unwrap_or_default(), flujo: f.into(), nombre: n.into() }).collect();
+                d.set_grande_volumen(sonidos.get(d.get_grande().as_str()).copied().unwrap_or(-1));
+                let l: Vec<Video> = videos.into_iter().map(|(f, n, _)| Video { foto: m.get(&f).cloned().unwrap_or_default(), sonido: sonidos.get(&f).copied().unwrap_or(-1), flujo: f.into(), nombre: n.into() }).collect();
                 let viejos = d.get_videos();
-                if viejos.row_count() == l.len() && viejos.iter().zip(&l).all(|(a, b)| a.flujo == b.flujo && a.nombre == b.nombre) {
+                if viejos.row_count() == l.len() && viejos.iter().zip(&l).all(|(a, b)| a.flujo == b.flujo && a.nombre == b.nombre && a.sonido == b.sonido) {
                     return;
                 }
                 d.set_videos(ModelRc::new(VecModel::from(l)));
