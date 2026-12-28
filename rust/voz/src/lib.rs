@@ -172,6 +172,9 @@ fn respuesta_stun(b: &[u8], id: &[u8]) -> Option<SocketAddr> {
     None
 }
 async fn publica(s: &UdpSocket) -> Option<SocketAddr> {
+    if cfg!(feature = "prueba") {
+        return None; // las pruebas no preguntan nada a internet
+    }
     let mut id = vec![0x21, 0x12, 0xa4, 0x42];
     let r = std::collections::hash_map::RandomState::new();
     for i in 0..2u8 {

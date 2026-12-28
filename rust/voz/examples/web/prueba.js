@@ -11,7 +11,8 @@ const srv = http.createServer((q, s) => {
   const f = decodeURIComponent(q.url.split("?")[0]).replace(/\/$/, "/index.html"), t = { html: "text/html;charset=utf-8", js: "text/javascript", wasm: "application/wasm" }[f.split(".").pop()];
   fs.readFile(path.join(CARPETA, f), (e, d) => { if (e || quita.has(f)) { s.statusCode = 404; return s.end("no está"); } s.setHeader("content-type", t || "application/octet-stream"); s.end(quita.has(f + "!") ? Buffer.from([0, 97, 115, 109, 1, 0, 0, 0, 9, 9]) : d); });
 });
-const ARGS = ["--mute-audio", "--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream", "--disable-features=WebRtcHideLocalIpsWithMdns", "--autoplay-policy=no-user-gesture-required"];
+// Sin nombres de internet: entre páginas del mismo ordenador bastan los caminos locales.
+const ARGS = ["--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1 , EXCLUDE localhost", "--mute-audio", "--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream", "--disable-features=WebRtcHideLocalIpsWithMdns", "--autoplay-policy=no-user-gesture-required"];
 let nav;
 
 class Sala {
@@ -157,9 +158,13 @@ const pruebas = {
     for (const [t, f] of [["sin limpia.wasm", "/limpia.wasm"], ["con uno estropeado", "/limpia.wasm!"]]) { quita.add(f); const [a, b] = await Promise.all([s.abrir(0), s.abrir(2)]); await a.evaluate(() => voz.limpiar(2)); await s.juntar(a, b); await hasta(t + " se le oye igual", () => oye(b, [500]), 12000); ver("con lo que quita el navegador", await a.evaluate(() => F.pedidos.at(-1).audio.noiseSuppression === true), await a.evaluate(() => F.pedidos)); quita.clear(); await a.evaluate(() => { voz.limpiar(1); voz.limpiar(2); }); await espera(1500); ver("y al volver a elegirlo se prueba otra vez", await a.evaluate(() => F.pedidos.at(-1).audio.noiseSuppression === false)); await s.cerrar(); s.lista = []; s.p = {}; }
   },
 };
+// Pase lo que pase, no se queda abierto ningún navegador.
+const cerrar = async c => { await nav?.close().catch(() => {}); srv.close(); process.exit(c); };
+for (const s of ["SIGINT", "SIGTERM", "SIGBREAK"]) process.on(s, () => cerrar(1));
+setTimeout(() => { console.log("SIN TIEMPO en " + nombre); cerrar(1); }, (+process.env.TOPE || 280) * 1000);
 (async () => {
-  await new Promise(r => srv.listen(PUERTO, "127.0.0.1", r));
+  await new Promise((r, m) => srv.on("error", m).listen(PUERTO, "127.0.0.1", r));
   nav = await chromium.launch({ executablePath: process.env.CHROME || "C:/Program Files/Google/Chrome/Application/chrome.exe", headless: true, args: ARGS });
   for (const n of cuales.length ? cuales : Object.keys(pruebas)) { nombre = n; quita.clear(); const s = new Sala(), t = Date.now(); try { await pruebas[n](s); } catch (e) { ver("FALLO " + e.message.split("\n").slice(0, 3).join(" "), false); } await s.cerrar(); console.log(`  -- ${n}: ${((Date.now() - t) / 1000).toFixed(1)} s`); }
-  await nav.close(); srv.close(); console.log(mal ? `${mal} MAL` : "todo bien"); process.exit(mal ? 1 : 0);
-})();
+  console.log(mal ? `${mal} MAL` : "todo bien"); await cerrar(mal ? 1 : 0);
+})().catch(e => { console.log("FALLO " + e.message); cerrar(1); });

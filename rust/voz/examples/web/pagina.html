@@ -21,7 +21,7 @@ window.F={tonos:{"":500},fuerza:.3,pedidos:[],lista:null,niega:null,espera:0,mic
   }
 }
 // Qué tonos salen por los altavoces y con cuánta fuerza
-window.oye=async(ms=300)=>{ const c=F.oido??=new AudioContext(), l=[...document.querySelectorAll("audio")].filter(a=>a.srcObject&&!a.muted&&!a.paused).map(a=>{const s=c.createMediaStreamSource(a.srcObject),n=c.createAnalyser();n.fftSize=8192;n.smoothingTimeConstant=0;s.connect(n);return{a,s,n}});
+window.oye=async(ms=300)=>{ const c=F.oido??=new AudioContext(), l=[...document.querySelectorAll("audio")].filter(a=>a.srcObject?.getAudioTracks().length&&!a.muted&&!a.paused).map(a=>{const s=c.createMediaStreamSource(a.srcObject),n=c.createAnalyser();n.fftSize=8192;n.smoothingTimeConstant=0;s.connect(n);return{a,s,n}});
   await new Promise(r=>setTimeout(r,ms)); const o={}; for(const{a,s,n}of l){const d=new Float32Array(n.frequencyBinCount);n.getFloatFrequencyData(d);for(let i=8;i<1200;i++)if(d[i]>-62&&d[i]>=Math.max(...d.slice(i-8,i+9))){const hz=Math.round(i*c.sampleRate/8192/50)*50;o[hz]=Math.max(o[hz]||0,10**(d[i]/20)*a.volume)}s.disconnect()} return o };
 // Volumen cada 50 ms de lo que se oye
 window.escucha=async ms=>{ const c=F.oido??=new AudioContext(), s=c.createMediaStreamSource([...document.querySelectorAll("audio")].find(a=>a.srcObject&&!a.muted).srcObject),n=c.createAnalyser(),x=new Float32Array(2048),l=[];n.fftSize=2048;s.connect(n);for(const z=performance.now();performance.now()-z<ms;){await new Promise(r=>setTimeout(r,50));n.getFloatTimeDomainData(x);l.push(Math.sqrt(x.reduce((a,b)=>a+b*b,0)/2048))}s.disconnect();return l.sort((a,b)=>a-b) };
