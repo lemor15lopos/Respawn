@@ -32,6 +32,7 @@ use web_sys::MediaStreamTrack;
 /// Se llama cuando aparece, cambia o desaparece un flujo de vídeo.
 pub type Pintor = Rc<dyn Fn()>;
 /// Una pantalla o una ventana que se puede compartir.
+#[derive(Clone)]
 pub struct Fuente {
     pub id: String,
     pub nombre: String,
