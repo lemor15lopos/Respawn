@@ -1,13 +1,35 @@
 //! Llamadas de voz directas entre participantes, compatibles con las de la web.
-mod audio;
-pub mod lectura;
-pub mod notas;
-pub mod sonidos;
-mod video;
+mod comun;
+mod ogg;
+#[cfg(any(test, target_arch = "wasm32"))]
+mod sdp;
+mod sintesis;
+pub use comun::{Aviso, Calidad, Que};
 
+#[cfg(target_arch = "wasm32")]
+mod web;
+#[cfg(target_arch = "wasm32")]
+pub use web::*;
+
+#[cfg(not(target_arch = "wasm32"))]
+mod audio;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod lectura;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod notas;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod sonidos;
+#[cfg(not(target_arch = "wasm32"))]
+mod video;
+#[cfg(not(target_arch = "wasm32"))]
+pub use nativo::*;
+
+#[cfg(not(target_arch = "wasm32"))]
+mod nativo {
+use super::*;
 use audio::{Audio, Mesa, Trama};
 pub use audio::{aparatos, elegir, hablar, limpiar, nombre_tecla, pulsada};
-pub use video::{captura, Calidad, Cuadro, Pintor, Que};
+pub use video::{captura, Cuadro, Pintor};
 use video::{Emisor, Receptor, TramaV};
 use opus_pure::{OpusDecoder, MAX_PACKET_SAMPLES};
 use serde_json::{json, Value};
@@ -34,11 +56,6 @@ use tokio::{
 
 const STUN: [&str; 2] = ["stun.l.google.com:19302", "stun.cloudflare.com:3478"];
 
-#[derive(Debug)]
-pub enum Aviso {
-    Senal { para: String, datos: Value },
-    Estado { ses: String, unido: bool },
-}
 pub struct Llamada {
     pub ses: String,
     audio: Audio,
@@ -504,4 +521,5 @@ mod pruebas {
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert!(a.niveles()["b"] < 0.02);
     }
+}
 }

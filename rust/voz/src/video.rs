@@ -1,3 +1,4 @@
+use crate::{Calidad, Que};
 use openh264::{
     encoder::{BitRate, Complexity, Encoder, EncoderConfig, FrameRate, Profile, SpsPpsStrategy, UsageType},
     formats::{BgraSliceU8, YUVBuffer, YUVSource},
@@ -13,20 +14,6 @@ use std::{
 };
 use tokio::sync::{broadcast, watch};
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Que {
-    Cam,
-    Pan,
-}
-#[derive(Clone, Copy)]
-pub struct Calidad {
-    pub ancho: u32,
-    pub alto: u32,
-    pub fps: u32,
-    pub bits: u32,
-    /// Prioridad a la fluidez; si no, a la nitidez.
-    pub fluida: bool,
-}
 pub struct Cuadro {
     pub ancho: u32,
     pub alto: u32,
@@ -48,7 +35,7 @@ pub struct Emisor {
 }
 impl Emisor {
     pub fn new(pintor: Pintor) -> Arc<Self> {
-        Arc::new(Self { tramas: broadcast::channel(64).0, quiere: watch::channel([false; 2]).0, clave: Default::default(), anchura: Arc::new(AtomicU32::new(960)), pintor, calidad: Mutex::new(Calidad { ancho: 1920, alto: 1080, fps: 30, bits: 5_000_000, fluida: true }) })
+        Arc::new(Self { tramas: broadcast::channel(64).0, quiere: watch::channel([false; 2]).0, clave: Default::default(), anchura: Arc::new(AtomicU32::new(960)), pintor, calidad: Default::default() })
     }
     pub fn activo(&self, q: Que) -> bool {
         self.quiere.borrow()[q as usize]

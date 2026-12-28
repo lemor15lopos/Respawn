@@ -6445,6 +6445,7 @@ version = "0.1.0"
 dependencies = [
  "aec3",
  "cpal",
+ "js-sys",
  "limpia",
  "openh264",
  "opus-pure",
@@ -6453,6 +6454,9 @@ dependencies = [
  "str0m",
  "tokio",
  "voz",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
  "windows",
 ]
 

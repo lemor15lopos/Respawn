@@ -1,7 +1,10 @@
+use crate::comun::Cambio;
+pub use crate::comun::HZ;
 use cpal::{
     traits::{DeviceTrait, HostTrait, StreamTrait},
     FromSample, Sample, SampleFormat, SizedSample, Stream, StreamConfig,
 };
+use limpia::{limitar, Igual};
 use opus_pure::{Application, OpusEncoder};
 use std::{
     collections::{HashMap, VecDeque},
@@ -15,7 +18,6 @@ use tokio::sync::broadcast;
 
 /// Paquete de Opus y su momento, en muestras.
 pub type Trama = (Arc<[u8]>, u64);
-pub const HZ: u32 = 48_000;
 pub const PASO: usize = 480;
 const LLENO: usize = PASO * 6;
 const TOPE: usize = PASO * 25;
@@ -88,31 +90,6 @@ impl Mesa {
     }
 }
 
-/// Redondea los picos en vez de cortarlos: al 400 % la voz no chirría.
-fn limitar(s: f32) -> f32 {
-    let a = s.abs();
-    if a <= 0.8 { s } else { s.signum() * (0.8 + 0.2 * ((a - 0.8) / 0.2).tanh()) }
-}
-
-struct Cambio {
-    paso: f64,
-    pos: f64,
-    antes: f32,
-}
-impl Cambio {
-    fn new(de: u32, a: u32) -> Self {
-        Self { paso: de as f64 / a as f64, pos: 0.0, antes: 0.0 }
-    }
-    fn pasar(&mut self, x: f32, mut sale: impl FnMut(f32)) {
-        while self.pos < 1.0 {
-            sale(self.antes + (x - self.antes) * self.pos as f32);
-            self.pos += self.paso;
-        }
-        self.pos -= 1.0;
-        self.antes = x;
-    }
-}
-
 fn entrada<T: SizedSample>(d: &cpal::Device, c: StreamConfig, tx: mpsc::Sender<Vec<f32>>) -> Result<Stream, cpal::Error>
 where
     f32: FromSample<T>,
@@ -179,12 +156,12 @@ fn otra_vez(que: &str, e: cpal::Error) {
 pub struct Limpieza {
     eco: Option<aec3::pipelines::linear::LinearPipeline>,
     ruido: limpia::Limpia,
-    fuerza: f32,
+    igual: Igual,
 }
 impl Default for Limpieza {
     fn default() -> Self {
         let f = aec3::nodes::audio::AudioFormat::ten_ms(HZ, 1);
-        Self { eco: aec3::pipelines::linear::builder(f, f).build().ok(), ruido: Default::default(), fuerza: 1.0 }
+        Self { eco: aec3::pipelines::linear::builder(f, f).build().ok(), ruido: Default::default(), igual: Default::default() }
     }
 }
 impl Limpieza {
@@ -203,17 +180,8 @@ impl Limpieza {
         let modo = MODO.load(Relaxed);
         self.ruido.pasar(x, modo.into());
         if modo > 0 {
-            self.igualar(x);
+            self.igual.pasar(x);
         }
-    }
-    /// Sube despacio a quien se oye bajo y baja deprisa a quien se oye fuerte.
-    fn igualar(&mut self, x: &mut [f32]) {
-        let r = (x.iter().map(|s| s * s).sum::<f32>() / x.len() as f32).sqrt();
-        if r > 0.006 {
-            let meta = (0.1 / r).clamp(0.5, 5.0);
-            self.fuerza += (meta - self.fuerza) * if meta < self.fuerza { 0.04 } else { 0.004 };
-        }
-        x.iter_mut().for_each(|s| *s = limitar(*s * self.fuerza));
     }
 }
 
