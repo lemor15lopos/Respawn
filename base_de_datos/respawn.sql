@@ -1911,6 +1911,9 @@ do $$ begin
 end $$;
 commit;
 update public.profiles p set created_at=u.created_at from auth.users u where u.id=p.id and p.created_at is distinct from u.created_at and u.created_at is not null;
+-- Los bots no están en auth.users: sin fecha, la app no podía leer ningún perfil.
+update public.profiles p set created_at=coalesce((select min(m.created_at) from public.messages m where m.user_id=p.id),now()) where p.created_at is null;
+alter table public.profiles alter column created_at set not null;
 
 -- Nada de esto hace falta sin haber entrado.
 do $$ declare f record; begin

@@ -1,5 +1,9 @@
 use serde::{Deserialize, Serialize};
 
+/// Una fila antigua puede traer un nulo: que no impida cargar lo demás.
+fn o_vacio<'a, D: serde::Deserializer<'a>>(d: D) -> Result<String, D::Error> {
+    Ok(Option::deserialize(d)?.unwrap_or_default())
+}
 #[derive(Clone, Deserialize, Default)]
 #[serde(default)]
 pub struct Perfil {
@@ -14,6 +18,7 @@ pub struct Perfil {
     pub banner_path: Option<String>,
     pub banner_color: String,
     pub frame: String,
+    #[serde(deserialize_with = "o_vacio")]
     pub created_at: String,
 }
 impl Perfil {
@@ -389,5 +394,42 @@ mod pruebas {
     fn citas() {
         assert_eq!(partir("> ↩ @ana: hola [#12]\nque tal"), (Some(12), "que tal"));
         assert_eq!(partir("> cita normal\nx"), (None, "> cita normal\nx"));
+    }
+}
+
+#[cfg(test)]
+mod reales {
+    use super::*;
+    fn lee<T: serde::de::DeserializeOwned>(v: &serde_json::Value, t: &str) {
+        for x in v[t].as_array().into_iter().flatten() {
+            if let Err(e) = serde_json::from_value::<T>(x.clone()) {
+                panic!("{t} {}: {e}", x["id"]);
+            }
+        }
+    }
+    #[test]
+    fn perfil_sin_fecha() {
+        let p: Perfil = serde_json::from_str(r#"{"id":"a","username":"b","created_at":null}"#).unwrap();
+        assert!(p.created_at.is_empty());
+    }
+    /// `REALES=volcado.json cargo test`: que la app entienda todas las filas de la base de verdad.
+    #[test]
+    fn filas_de_verdad() {
+        let Ok(r) = std::env::var("REALES") else { return };
+        let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(r).unwrap()).unwrap();
+        let v = &v["rows"][0]["r"];
+        assert!(v["profiles"].is_array());
+        lee::<Perfil>(v, "profiles");
+        lee::<Servidor>(v, "servers");
+        lee::<Canal>(v, "channels");
+        lee::<Amistad>(v, "friendships");
+        lee::<Miembro>(v, "members");
+        lee::<Rol>(v, "roles");
+        lee::<RolDe>(v, "member_roles");
+        lee::<Categoria>(v, "categories");
+        lee::<RolCanal>(v, "channel_roles");
+        lee::<Mensaje>(v, "messages");
+        lee::<Reaccion>(v, "reactions");
+        lee::<Ultimo>(v, "ultimos");
     }
 }
