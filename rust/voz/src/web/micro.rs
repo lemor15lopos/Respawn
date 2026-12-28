@@ -119,6 +119,7 @@ async fn limpia() -> Res<Uint8Array> {
 fn romper(e: &JsValue) {
     aviso("aislamiento de voz", e);
     ROTO.set(true);
+    LIMPIA.take();
 }
 /// Al cambiar algo o entrar en otra llamada se vuelve a probar.
 pub fn arreglar() {
@@ -160,11 +161,14 @@ impl Voz {
             if (m == 2 || umbral > 0.0) && !ROTO.get() {
                 match Self::filtrar(entra.clone(), m, umbral).await {
                     Ok((obrero, pista)) => {
-                        let f = otra_vez.clone();
-                        _orejas.push(oir(&obrero, "processorerror", move |e| {
-                            romper(&e);
-                            f();
-                        }));
+                        // Chrome lo llama «error».
+                        for que in ["processorerror", "error"] {
+                            let f = otra_vez.clone();
+                            _orejas.push(oir(&obrero, que, move |e| {
+                                romper(&e);
+                                f();
+                            }));
+                        }
                         let medidor = Medidor::new(obrero.n.clone().into()).ok();
                         return Ok(Self { pista, micro, medidor, obrero: Some(obrero), _orejas, _uso });
                     }

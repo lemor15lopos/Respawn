@@ -95,16 +95,12 @@ impl Sonidos {
         let (d, mia, cada, sube) = (self.0.clone(), self.0.vuelta.get(), cada(nombre) as f64, nombre == "entrante");
         lanzar(async move {
             let mut fuerza = if sube { 0.4 } else { 1.0f32 };
-            loop {
+            while d.vuelta.get() == mia {
                 let s = Suena::new(&b, fuerza.min(1.0)).await.ok();
-                if d.vuelta.get() != mia {
-                    return;
-                }
-                *d.bucle.borrow_mut() = s;
-                fuerza += 0.2;
-                espera(cada).await;
-                if d.vuelta.get() != mia {
-                    return;
+                if d.vuelta.get() == mia {
+                    d.bucle.replace(s);
+                    fuerza += 0.2;
+                    espera(cada).await;
                 }
             }
         });
@@ -120,12 +116,14 @@ impl Sonidos {
         let (d, mia) = (self.0.clone(), self.0.turno.get());
         sesion("playback");
         lanzar(async move {
-            let s = Suena::new(&b, 1.0).await.ok();
             if d.turno.get() != mia {
                 return;
             }
-            *d.nota.borrow_mut() = s;
-            espera(b.duration() * 1000.0 + 200.0).await;
+            let s = Suena::new(&b, 1.0).await.ok();
+            if d.turno.get() == mia {
+                d.nota.replace(s);
+                espera(b.duration() * 1000.0 + 200.0).await;
+            }
             if d.turno.get() == mia {
                 d.nota.take();
                 sesion("auto");
