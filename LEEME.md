@@ -1,6 +1,6 @@
 # Respawn
 
-Chat con servidores, canales, rangos, llamadas con cámara y pantalla compartida, y bots propios.
+Chat con servidores, grupos de amigos, canales, rangos, llamadas con cámara y pantalla compartida, y bots propios. El programa, el APK y la web están hechos en Rust.
 
 - **Web:** https://lemor15lopos.github.io/Respawn/
 - **Windows y Android:** en [Releases](https://github.com/lemor15lopos/Respawn/releases/latest)
@@ -9,7 +9,7 @@ Chat con servidores, canales, rangos, llamadas con cámara y pantalla compartida
 | | Windows | Android | Web |
 |---|---|---|---|
 | Chat, servidores, archivos, notas de voz | Sí | Sí | Sí |
-| Llamadas de voz | Sí | Sí | Sí |
+| Llamadas de voz, también en grupo | Sí | Sí | Sí |
 | Ver cámaras y pantallas | Sí | Sí | Sí |
 | Encender tu cámara o compartir pantalla | Sí | Aún no | Sí |
 | Avisos con la app cerrada | Sí, en segundo plano | Sí, con un aviso fijo | No |
@@ -28,7 +28,7 @@ Chat con servidores, canales, rangos, llamadas con cámara y pantalla compartida
 2. Para el bot con IA, ejecuta después `activar_bot.sql`. Es privado: lleva la clave del bot y no está en GitHub.
 
 Para una Respawn nueva: crea un proyecto en https://supabase.com, ejecuta `respawn.sql` y pon la Project URL y la clave
-publishable en `config.js`. Nunca la `secret` ni la `service_role`.
+publishable en `rust/nucleo/src/lib.rs`. Nunca la `secret` ni la `service_role`.
 La foto del bot es opcional: súbela al bucket `perfiles`, en la carpeta con su id, y pon la ruta en `avatar_path`.
 
 ## Compilar
@@ -37,6 +37,7 @@ El código está en `rust`. Se compila en Windows con Git Bash, Rust `stable-x86
 | Qué | Cómo |
 |---|---|
 | Programa de Windows | `bash compilar.sh build --release -p respawn` |
+| Web (`wasm-bindgen` 0.2.131 y `wasm-opt`) | `bash web/crear_web.sh VERSIÓN CARPETA` |
 | APK (SDK 36 y NDK de Android) | `bash movil/crear_apk.sh` |
 | Instalador (NSIS) | copia el `.exe` a `programa/Respawn.exe` y `makensis instalador/respawn.nsi` |
 | Bot (cuenta gratuita de Cloudflare) | `cd bot`, `npx wrangler deploy` y `npx wrangler secret put BOT_KEY` |
@@ -45,10 +46,4 @@ El código está en `rust`. Se compila en Windows con Git Bash, Rust `stable-x86
 La firma del APK se crea en `rust/movil/firma`. **Guárdala y no la subas:** sin ella no se puede actualizar la app ya instalada.
 
 ## Llamadas que no conectan
-Algunas redes, sobre todo de datos móviles, bloquean la conexión directa. En la web se arregla con un servidor TURN,
-añadiendo en `config.js`, dentro de `window.CONFIG`:
-
-    ice: [{urls:"stun:stun.l.google.com:19302"},
-          {urls:"turn:SERVIDOR:3478", username:"USUARIO", credential:"CLAVE"}]
-
-Lo que pongas en `config.js` lo puede ver cualquiera: usa una cuenta TURN con límite de gasto.
+Algunas redes, sobre todo de datos móviles, bloquean la conexión directa entre dos personas. Prueba con otra red o con el wifi.

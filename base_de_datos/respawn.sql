@@ -1673,6 +1673,253 @@ end $$;
 revoke execute on function public.site_stats() from public;
 grant execute on function public.site_stats() to anon, authenticated;
 
+-- ============================================================
+-- 5.0: grupos de amigos, privacidad, notas y cuenta
+-- ============================================================
+begin;
+set local lock_timeout='5s';
+
+-- Un grupo es un canal sin servidor y sin los dos de un chat privado
+alter table public.channels
+  add column if not exists title text not null default '' check (char_length(title)<=40),
+  add column if not exists icon_path text check (char_length(icon_path)<=200),
+  add column if not exists owner uuid references public.profiles on delete set null,
+  add column if not exists max_people int not null default 0 check (max_people between 0 and 99);
+grant update(max_people) on public.channels to authenticated;
+create index if not exists channels_dueno on public.channels(owner) where owner is not null;
+create table if not exists public.group_members(
+  id bigint generated always as identity primary key,
+  channel_id uuid not null references public.channels on delete cascade,
+  user_id uuid not null references public.profiles on delete cascade,
+  joined_at timestamptz not null default clock_timestamp(),
+  unique(channel_id,user_id)
+);
+create index if not exists group_members_usuario on public.group_members(user_id);
+create or replace function public.in_group(c uuid) returns boolean language sql security definer stable set search_path='' as $$
+  select exists(select 1 from public.group_members where channel_id=c and user_id=auth.uid()) $$;
+alter table public.group_members enable row level security;
+revoke all on public.group_members from anon, authenticated;
+grant select on public.group_members to authenticated;
+drop policy if exists gm1 on public.group_members;
+create policy gm1 on public.group_members for select to authenticated using (public.in_group(channel_id));
+
+create or replace function public.can_see(c uuid) returns boolean language sql security definer stable set search_path='' as $$
+  select exists(select 1 from public.channels ch where ch.id=c and case when ch.server_id is null
+    then auth.uid() in (ch.dm_a,ch.dm_b) or public.in_group(ch.id) else public.see_channel(ch.server_id,ch.id,ch.private) end) $$;
+drop policy if exists c1 on public.channels;
+create policy c1 on public.channels for select to authenticated using (case when server_id is null
+  then auth.uid() in (dm_a,dm_b) or public.in_group(id) else public.see_channel(server_id,id,private) end);
+create or replace function public.friends(a uuid,b uuid) returns boolean language sql security definer stable set search_path='' as $$
+  select exists(select 1 from public.friendships f where f.accepted
+    and least(f.requester,f.addressee)=least(a,b) and greatest(f.requester,f.addressee)=greatest(a,b)) $$;
+create or replace function public.can_write(c uuid) returns boolean language sql security definer stable set search_path='' as $$
+  select public.can_see(c) and exists(select 1 from public.channels ch where ch.id=c and case
+    when ch.server_id is null then ch.dm_a is null or public.friends(ch.dm_a,ch.dm_b)
+    else not public.is_muted(ch.server_id)
+      and ((not ch.readonly and ch.kind<>'anuncios') or public.has_perm(ch.server_id,'messages')) end) $$;
+-- En los chats privados y en los grupos puede fijar cualquiera de los que están
+create or replace function public.pin_message(m bigint,v boolean) returns void language plpgsql security definer set search_path='' as $$
+declare c uuid;
+begin
+  select channel_id into c from public.messages where id=m;
+  if not coalesce(public.can_moderate(c) or (public.can_write(c) and (select server_id is null from public.channels where id=c)),false) then raise exception 'No tienes permiso'; end if;
+  update public.messages set pinned=v where id=m;
+end $$;
+create or replace function public.names_all(c uuid,u uuid,t text) returns boolean language sql security definer stable set search_path='' as $$
+  select t ~* '(^|[^a-z0-9_.@])@(todos|everyone)($|[^a-z0-9_])' and exists(select 1 from public.channels ch left join public.servers s on s.id=ch.server_id
+    where ch.id=c and case when ch.server_id is null then ch.dm_a is null else s.everyone_open or public.is_staff(s.id,u) end)
+    and not exists(select 1 from public.profiles where id=u and is_bot) $$;
+
+-- Privacidad: quién puede pedirte amistad y si te pueden meter en grupos
+create table if not exists public.privacy(
+  user_id uuid primary key default auth.uid() references public.profiles on delete cascade,
+  requests text not null default 'todos' check (requests in ('todos','conocidos','nadie')),
+  groups boolean not null default true
+);
+-- Notas: lo que apuntas de alguien, solo para ti
+create table if not exists public.notes(
+  user_id uuid not null default auth.uid() references public.profiles on delete cascade,
+  about uuid not null references public.profiles on delete cascade,
+  content text not null check (char_length(content) between 1 and 500),
+  primary key(user_id,about)
+);
+create index if not exists notes_sobre on public.notes(about);
+do $$ declare t text; begin
+  foreach t in array array['privacy','notes'] loop
+    execute format('alter table public.%I enable row level security',t);
+    execute format('revoke all on public.%I from anon, authenticated',t);
+    execute format('grant select,insert,update,delete on public.%I to authenticated',t);
+    execute format('drop policy if exists mio on public.%I',t);
+    execute format('create policy mio on public.%I for all to authenticated using (user_id=auth.uid()) with check (user_id=auth.uid())',t);
+  end loop;
+end $$;
+create or replace function public.friends_of(u uuid) returns setof uuid language sql security definer stable set search_path='' as $$
+  select case when requester=u then addressee else requester end from public.friendships where accepted and u in (requester,addressee) $$;
+create or replace function public.can_befriend(u uuid) returns boolean language sql security definer stable set search_path='' as $$
+  select not exists(select 1 from public.blocks where (user_id=auth.uid() and blocked=u) or (user_id=u and blocked=auth.uid()))
+    and case coalesce((select requests from public.privacy where user_id=u),'todos') when 'todos' then true when 'nadie' then false
+      else exists(select 1 from public.members a join public.members b on b.server_id=a.server_id where a.user_id=auth.uid() and b.user_id=u)
+        or exists(select public.friends_of(auth.uid()) intersect select public.friends_of(u)) end $$;
+-- Amigos en común; quien te ha bloqueado no enseña los suyos
+create or replace function public.in_common(u uuid) returns uuid[] language sql security definer stable set search_path='' as $$
+  select coalesce(array_agg(x),'{}') from (select public.friends_of(auth.uid()) intersect select public.friends_of(u)) t(x)
+  where not exists(select 1 from public.blocks where user_id=u and blocked=auth.uid()) $$;
+
+-- Grupos: hasta 10 personas, y cada uno solo mete a sus amigos
+create or replace function public.group_put(g uuid,people uuid[],verb text) returns void language plpgsql security definer set search_path='' as $$
+declare l uuid[]; no text; yo uuid := auth.uid(); n text[];
+begin
+  select array_agg(distinct x) into l from unnest(people) x where x is not null and x<>yo and not exists(select 1 from public.group_members where channel_id=g and user_id=x);
+  if l is null then raise exception 'Elige al menos a un amigo'; end if;
+  if cardinality(l)+(select count(*) from public.group_members where channel_id=g)>10 then raise exception 'En un grupo caben 10 personas como mucho'; end if;
+  if exists(select 1 from unnest(l) x where not public.friends(yo,x)) then raise exception 'Solo puedes añadir a tus amigos'; end if;
+  select public.bot_name(user_id) into no from public.privacy where user_id=any(l) and not groups limit 1;
+  if no is not null then raise exception '% no quiere que le añadan a grupos',no; end if;
+  insert into public.group_members(channel_id,user_id) select g,x from unnest(l) x;
+  select array_agg(public.bot_name(x)) into n from unnest(l) x;
+  insert into public.messages(channel_id,user_id,content) values(g,yo,'👥 '||verb||' '||case when cardinality(n)=1 then n[1] else array_to_string(n[1:cardinality(n)-1],', ')||' y '||n[cardinality(n)] end);
+end $$;
+create or replace function public.create_group(people uuid[],title text default '') returns uuid language plpgsql security definer set search_path='' as $$
+declare g uuid; yo uuid := auth.uid();
+begin
+  if yo is null then raise exception 'sin sesión'; end if;
+  perform pg_advisory_xact_lock(hashtextextended(yo::text,5));
+  if (select count(*) from public.group_members where user_id=yo)>=100 then raise exception 'Ya estás en 100 grupos: sal de alguno antes de crear otro'; end if;
+  insert into public.channels(name,title,owner) values('grupo',left(trim(coalesce(create_group.title,'')),40),yo) returning id into g;
+  insert into public.group_members(channel_id,user_id) values(g,yo);
+  perform public.group_put(g,people,'ha creado el grupo con');
+  return g;
+end $$;
+-- Bloquea la fila del grupo para que dos cambios a la vez no se pisen
+create or replace function public.group_mine(g uuid,manda boolean) returns void language plpgsql security definer set search_path='' as $$
+declare d uuid;
+begin
+  select owner into d from public.channels where id=g and server_id is null and dm_a is null for update;
+  if not public.in_group(g) then raise exception 'No estás en ese grupo'; end if;
+  if manda and d is distinct from auth.uid() then raise exception 'Solo puede hacerlo quien lleva el grupo'; end if;
+end $$;
+create or replace function public.add_to_group(g uuid,people uuid[]) returns void language plpgsql security definer set search_path='' as $$
+begin
+  perform public.group_mine(g,false);
+  perform public.group_put(g,people,'ha añadido a');
+end $$;
+create or replace function public.leave_group(g uuid,quiet boolean default false) returns void language plpgsql security definer set search_path='' as $$
+begin
+  perform public.group_mine(g,false);
+  if not coalesce(quiet,false) then insert into public.messages(channel_id,user_id,content) values(g,auth.uid(),'👥 ha salido del grupo'); end if;
+  delete from public.group_members where channel_id=g and user_id=auth.uid();
+end $$;
+create or replace function public.kick_from_group(g uuid,u uuid) returns void language plpgsql security definer set search_path='' as $$
+begin
+  perform public.group_mine(g,true);
+  if u=auth.uid() then raise exception 'Para irte, sal del grupo'; end if;
+  delete from public.group_members where channel_id=g and user_id=u;
+  if found then insert into public.messages(channel_id,user_id,content) values(g,auth.uid(),'👥 ha sacado del grupo a '||public.bot_name(u)); end if;
+end $$;
+create or replace function public.give_group(g uuid,u uuid) returns void language plpgsql security definer set search_path='' as $$
+begin
+  perform public.group_mine(g,true);
+  if not exists(select 1 from public.group_members where channel_id=g and user_id=u) then raise exception 'Esa persona no está en el grupo'; end if;
+  update public.channels set owner=u where id=g;
+  insert into public.messages(channel_id,user_id,content) values(g,auth.uid(),'👥 ha dejado el grupo a cargo de '||public.bot_name(u));
+end $$;
+create or replace function public.edit_group(g uuid,title text,icon text default null) returns void language plpgsql security definer set search_path='' as $$
+declare t text := left(trim(coalesce(edit_group.title,'')),40); i text := nullif(edit_group.icon,''); x public.channels;
+begin
+  perform public.group_mine(g,false);
+  select * into x from public.channels where id=g;
+  if i is distinct from x.icon_path and i is not null and i !~ ('^'||auth.uid()||'/[A-Za-z0-9._-]{1,120}$') then raise exception 'Esa imagen no vale'; end if;
+  update public.channels set title=t,icon_path=i where id=g;
+  if t<>x.title then insert into public.messages(channel_id,user_id,content) values(g,auth.uid(),case when t='' then '👥 ha quitado el nombre del grupo' else '👥 ha llamado al grupo «'||t||'»' end); end if;
+  if i is distinct from x.icon_path then insert into public.messages(channel_id,user_id,content) values(g,auth.uid(),'👥 ha cambiado la imagen del grupo'); end if;
+end $$;
+-- Si se va quien lo lleva, pasa al más antiguo; sin nadie, el grupo se borra
+create or replace function public.on_group_left() returns trigger language plpgsql security definer set search_path='' as $$
+declare otro uuid;
+begin
+  select user_id into otro from public.group_members where channel_id=old.channel_id order by joined_at,id limit 1;
+  if otro is null then delete from public.channels where id=old.channel_id and server_id is null and dm_a is null;
+  else update public.channels set owner=otro where id=old.channel_id and (owner is null or owner=old.user_id); end if;
+  return null;
+end $$;
+drop trigger if exists on_group_left on public.group_members;
+create trigger on_group_left after delete on public.group_members for each row execute function public.on_group_left();
+
+-- Desde cuándo está cada uno y desde cuándo sois amigos
+alter table public.profiles add column if not exists created_at timestamptz;
+alter table public.profiles alter column created_at set default now();
+alter table public.friendships add column if not exists since timestamptz;
+create or replace function public.on_friend() returns trigger language plpgsql set search_path='' as $$
+begin
+  new.since := case when not new.accepted then null when tg_op='UPDATE' and old.accepted then old.since else now() end;
+  return new;
+end $$;
+drop trigger if exists on_friend on public.friendships;
+create trigger on_friend before insert or update on public.friendships for each row execute function public.on_friend();
+
+-- Servidores: pasarlo a otra persona, banear con motivo y qué avisa de serie
+alter table public.servers add column if not exists notify text not null default 'todos' check (notify in ('todos','menciones'));
+grant update(notify) on public.servers to authenticated;
+alter table public.bans add column if not exists reason text not null default '' check (char_length(reason)<=200);
+create or replace function public.transfer_server(s uuid,u uuid) returns void language plpgsql security definer set search_path='' as $$
+begin
+  perform 1 from public.servers where id=s and owner=auth.uid() for update;
+  if not found then raise exception 'Solo puede hacerlo quien creó el servidor'; end if;
+  if not exists(select 1 from public.members m join public.profiles p on p.id=m.user_id where m.server_id=s and m.user_id=u and not p.is_bot) then raise exception 'Esa persona no está en el servidor'; end if;
+  update public.servers set owner=u where id=s;
+  perform public.note(s,'pasar servidor',(select username from public.profiles where id=u));
+end $$;
+drop function if exists public.ban_member(uuid,uuid);
+create or replace function public.ban_member(s uuid,u uuid,reason text default '',hours int default 0) returns void language plpgsql security definer set search_path='' as $$
+begin
+  if not coalesce(public.has_perm(s,'ban') and public.top_role(s,u)<public.top_role(s,auth.uid()),false)
+    then raise exception 'No tienes permiso'; end if;
+  insert into public.bans(server_id,user_id,reason) values(s,u,left(coalesce(ban_member.reason,''),200)) on conflict(server_id,user_id) do update set reason=excluded.reason;
+  delete from public.members where server_id=s and user_id=u;
+  if hours>0 then
+    delete from public.messages m using public.channels c where c.id=m.channel_id and c.server_id=s and m.user_id=u and m.created_at>now()-make_interval(hours=>least(hours,168));
+  end if;
+  perform public.note(s,'banear',(select username from public.profiles where id=u)||case when coalesce(ban_member.reason,'')<>'' then ': '||left(ban_member.reason,200) else '' end);
+end $$;
+
+-- Cuenta: dónde está abierta y borrarla del todo
+create or replace function public.my_sessions() returns table(id uuid,created_at timestamptz,used_at timestamptz,agent text,mine boolean)
+  language sql security definer stable set search_path='' as $$
+  select s.id,s.created_at,coalesce(s.refreshed_at at time zone 'utc',s.created_at),left(coalesce(s.user_agent,''),300),s.id::text=coalesce(auth.jwt()->>'session_id','')
+  from auth.sessions s where s.user_id=auth.uid() order by 3 desc limit 50 $$;
+create or replace function public.end_session(s uuid) returns void language sql security definer set search_path='' as $$
+  delete from auth.sessions where id=s and user_id=auth.uid() $$;
+create or replace function public.delete_account(password text) returns void language plpgsql security definer set search_path='' as $$
+declare h text; yo uuid := auth.uid();
+begin
+  select encrypted_password into h from auth.users where id=yo;
+  if h is null or h<>extensions.crypt(coalesce(password,''),h) then perform pg_sleep(1); raise exception 'La contraseña no es correcta'; end if;
+  if exists(select 1 from public.servers where owner=yo) then raise exception 'Antes tienes que pasar a otra persona o borrar los servidores que son tuyos'; end if;
+  delete from auth.users where id=yo;
+end $$;
+
+do $$ declare f record; begin
+  for f in select p.oid::regprocedure n,p.proname in ('friends','friends_of','group_put','group_mine','on_group_left','names_all') interna from pg_proc p join pg_namespace s on s.oid=p.pronamespace where s.nspname='public'
+    and p.proname in ('friends','friends_of','group_put','group_mine','on_group_left','names_all','in_common','create_group','add_to_group','leave_group','kick_from_group','give_group','edit_group','transfer_server','ban_member','my_sessions','end_session','delete_account') loop
+    execute format('revoke execute on function %s from public, anon, authenticated',f.n);
+    if not f.interna then execute format('grant execute on function %s to authenticated',f.n); end if;
+  end loop;
+end $$;
+do $$ begin
+  if not exists(select 1 from pg_publication_tables where pubname='supabase_realtime' and schemaname='public' and tablename='group_members')
+  then alter publication supabase_realtime add table public.group_members; end if;
+end $$;
+commit;
+update public.profiles p set created_at=u.created_at from auth.users u where u.id=p.id and p.created_at is distinct from u.created_at and u.created_at is not null;
+
+-- Nada de esto hace falta sin haber entrado.
+do $$ declare f record; begin
+  for f in select p.oid::regprocedure as n from pg_proc p join pg_namespace s on s.oid=p.pronamespace where s.nspname='public' and p.proname in
+    ('can_befriend','can_call','can_moderate','can_react','can_see','can_write','create_bot','create_invite','create_server','delete_bot','edit_bot','has_perm','in_group','is_member','is_muted','is_staff','join_server','mute_member','new_invite','open_dm','pin_message','see_channel','top_role') loop
+    execute format('revoke execute on function %s from public, anon',f.n);
+    execute format('grant execute on function %s to authenticated',f.n);
+  end loop;
+end $$;
 do $$ begin
   perform cron.schedule('respawn','15 seconds','select public.bot_tick()');
   perform cron.schedule('respawn-limpieza','0 4 * * *','delete from cron.job_run_details where start_time<now()-interval ''1 day''');

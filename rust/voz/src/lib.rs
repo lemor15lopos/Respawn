@@ -15,12 +15,16 @@ pub use web::*;
 mod audio;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod lectura;
+#[cfg(all(feature = "prueba", not(target_arch = "wasm32")))]
+pub mod marca;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod notas;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod sonidos;
 #[cfg(not(target_arch = "wasm32"))]
 mod video;
+#[cfg(windows)]
+mod win;
 #[cfg(not(target_arch = "wasm32"))]
 pub use nativo::*;
 

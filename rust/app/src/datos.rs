@@ -243,7 +243,6 @@ pub struct Guardado {
     pub pulsar: bool,
     pub tecla: u32,
     pub umbral: u32,
-    pub sin_sonido: bool,
     /// Los sonidos sueltos que no se quieren oír.
     pub callados: std::collections::HashSet<String>,
     /// Los avisos dicen quién escribe, pero no qué.

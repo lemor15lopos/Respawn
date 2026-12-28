@@ -1443,11 +1443,15 @@ impl App {
                     d.set_buscando_fuentes(true);
                     d.set_fuentes(ModelRc::default());
                 });
-                self.dialogo("Compartir pantalla", vec![], 0, vec![c("fuentes", "fuente", ""), casilla("sonido", "Compartir también el sonido", !self.guardado.pantalla_muda),
+                // En la web, la pantalla la hace elegir el navegador.
+                let que = if cfg!(web) { c("nota", "", "El navegador te preguntará qué quieres enseñar.") } else { c("fuentes", "fuente", "") };
+                self.dialogo("Compartir pantalla", vec![], 0, vec![que, casilla("sonido", "Compartir también el sonido", !self.guardado.pantalla_muda),
                     lista("calidad", "Calidad", &CALIDADES, &if self.guardado.calidad.is_empty() { "1080p30" } else { self.guardado.calidad.as_str() }),
                     lista("prioridad", "Dar prioridad a", &[(false, "Fluidez (juegos y vídeos)"), (true, "Nitidez (texto y programas)")], &self.guardado.nitidez),
                     c("boton", "compartir", if ya { "Cambiar" } else { "Compartir" })]);
+                #[cfg(not(web))]
                 let v = self.bus.ventana.clone();
+                #[cfg(not(web))]
                 std::thread::spawn(move || {
                     let l = voz::fuentes();
                     let _ = v.upgrade_in_event_loop(move |v| {

@@ -409,7 +409,10 @@ fn propio(bus: &Bus, r: &str, x: &Element, parte: f64) {
         "usar" => usar(r.parse().unwrap_or(0)),
         "nota" => Datos.invoke_saltar(r.into(), parte as f32),
         "cerrar" => Datos.set_dialogo(false),
-        "grande" => Datos.set_grande(r.into()),
+        "grande" => {
+            Datos.set_grande_volumen(Datos.get_videos().iter().find(|v| v.flujo == r).map_or(-1, |v| v.sonido));
+            Datos.set_grande(r.into());
+        }
         "cerrar-grande" => Datos.set_grande("".into()),
         "completa" => {
             if documento().fullscreen_element().is_some() { documento().exit_fullscreen() } else if let Some(v) = uno("#visor") {
@@ -536,6 +539,7 @@ fn entra(e: Event) {
         "campo" => Datos.invoke_campo_texto(n, v.into()),
         "suelto" => Datos.invoke_campo_suelto(r.into(), v.into()),
         "volumen" => Datos.invoke_llamada(format!("volumen:{r}:{v}").into()),
+        "sonido" => Datos.invoke_llamada(format!("sonido:{r}:{v}").into()),
         "hallar" => Datos.set_hallar(v.into()),
         "emoji" => l().emoji.set(v.into()),
         "sitio" => {

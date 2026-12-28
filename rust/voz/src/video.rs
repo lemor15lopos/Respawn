@@ -1,4 +1,4 @@
-use crate::{Calidad, Que};
+pub use crate::{Calidad, Que};
 use openh264::{
     encoder::{BitRate, Complexity, Encoder, EncoderConfig, FrameRate, Profile, SpsPpsStrategy, UsageType},
     formats::{BgraSliceU8, YUVBuffer, YUVSource},

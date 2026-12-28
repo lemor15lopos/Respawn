@@ -692,6 +692,7 @@ pub fn visor() -> Trozos {
             b.corto { (v.map_or(SharedString::default(), |v| v.nombre)) } span.hueco {}
             (mando(if mudo { "micro-no" } else { "micro" }, if mudo { "Activar micrófono" } else { "Silenciar micrófono" }, "l:mudo", if mudo { "apagado" } else { "" }))
             (mando(if sordo { "cascos-no" } else { "cascos" }, if sordo { "Volver a oír" } else { "Dejar de oír" }, "l:sordo", if sordo { "apagado" } else { "" }))
+            @if Datos.get_grande_volumen() >= 0 { label.nivel title="Sonido de la pantalla" { (ico("altavoz")) input type="range" min="0" max="200" value=(Datos.get_grande_volumen()) data-i=(format!("sonido:{g}")) aria-label="Sonido de la pantalla"; } }
             (mando(if llena { "reducir" } else { "ampliar" }, if llena { "Salir de pantalla completa · F" } else { "Pantalla completa · F" }, "x:completa", ""))
             (mando("cerrar", "Volver a la llamada · Esc", "x:cerrar-grande", ""))
         } }),

@@ -191,10 +191,8 @@ pub fn orden(v: &Ventana, l: &str) -> Option<String> {
             d.set_grande_volumen(g.sonido);
             d.set_grande(g.flujo);
         }
-        "medir" => {
-            println!("{}", medir());
-            return Some(());
-        }
+        #[cfg(not(web))]
+        "medir" => return Some(medir().to_string()),
         "boton" => {
             let (t, b) = x.split_once('|')?;
             let m = d.get_mensajes().iter().filter(|m| m.texto.starts_with(t)).last()?;
