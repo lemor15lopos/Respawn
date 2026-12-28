@@ -31,7 +31,7 @@ pub fn contexto() -> Res<AudioContext> {
     }
     let c = crear()?;
     CONTEXTO.with_borrow_mut(|x| *x = Some(c.clone()));
-    SALIDA.with_borrow(|s| salida(s));
+    salida(&SALIDA.with_borrow(Clone::clone));
     Ok(c)
 }
 /// Altavoz por el que suena todo desde ahora.
