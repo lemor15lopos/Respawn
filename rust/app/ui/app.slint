@@ -14,7 +14,8 @@ export struct BotonBot { id: string, texto: string, color: string, apagado: bool
 export struct Grupo { titulo: string, l: [string] }
 export struct Adjunto { nombre: string, peso: string, foto: image }
 export struct Mensaje { id: string, autor: string, letra: string, color: color, hora: string, texto: string, cita: string, dia: string, reacciones: [Chip], botones: [BotonBot], gif: string, uso: string, cita-id: string, autor-id: string, mio: bool, corte: bool, tapado: bool, crudo: string, seguido: bool, nombrado: bool, fijado: bool, bot: bool, cara: string, marco: string, nota: bool, ruta: string, archivo: string, foto: image, v-url: string, v-sitio: string, v-titulo: string, v-texto: string, v-foto: image, rico: styled-text, visto: styled-text, oculto: bool, enorme: bool, pendiente: bool }
-export struct Video { flujo: string, nombre: string, foto: image }
+export struct Video { flujo: string, nombre: string, foto: image, sonido: int }
+export struct Origen { id: string, nombre: string, pantalla: bool, foto: image }
 export struct Hablante { id: string, nombre: string, letra: string, color: color, cara: string, marco: string, mudo: bool, sordo: bool, habla: bool, unido: bool, volumen: int }
 export struct Campo { tipo: string, id: string, texto: string, valor: string, marcado: bool, opciones: [string], indice: int }
 
@@ -50,6 +51,13 @@ export global Datos {
     in property <string> llamada-estado;
     in property <[Hablante]> hablantes;
     in property <[Video]> videos;
+    /// Lo que se puede compartir.
+    in property <[Origen]> fuentes;
+    in property <bool> buscando-fuentes;
+    /// El vídeo en grande: a pantalla completa, de quién es, si lleva sonido (-1: no) y a cuánto.
+    in-out property <bool> completa;
+    in-out property <string> grande-nombre;
+    in-out property <int> grande-volumen: -1;
     in property <bool> camara;
     in property <bool> pantalla-compartida;
     in-out property <string> grande;
@@ -1665,7 +1673,7 @@ component PanelLlamada inherits Rectangle {
                 if v.foto.width == 0: Text { text: "Cargando vídeo…"; color: #ffffffa0; font-size: 13px; }
                 Rotulo { y: parent.height - 36px; sitio: parent.width - 20px; texto: v.nombre; }
                 Rectangle { border-radius: T.grande; border-width: 1px; border-color: T.linea; }
-                TouchArea { mouse-cursor: pointer; clicked => { Datos.grande-foto = v.foto; Datos.grande = v.flujo; } }
+                TouchArea { mouse-cursor: pointer; clicked => { Datos.grande-nombre = v.nombre; Datos.grande-volumen = v.sonido; Datos.grande-foto = v.foto; Datos.grande = v.flujo; } double-clicked => { Datos.completa = true; } }
             }
         }
         if Datos.videos.length > 0: Flickable {
@@ -1691,6 +1699,7 @@ component PanelLlamada inherits Rectangle {
                     Mando { nombre: Datos.mudo ? "Activar micrófono" : "Silenciar micrófono"; dibujo: Datos.mudo ? @image-url("iconos/micro-no.svg") : @image-url("iconos/micro.svg"); modo: Datos.mudo ? 1 : 0; pulsado => { Datos.llamada("mudo"); } }
                     Mando { nombre: Datos.sordo ? "Volver a oír" : "Dejar de oír"; dibujo: Datos.sordo ? @image-url("iconos/cascos-no.svg") : @image-url("iconos/cascos.svg"); modo: Datos.sordo ? 1 : 0; pulsado => { Datos.llamada("sordo"); } }
                     if !T.movil: Mando { nombre: Datos.camara ? "Apagar cámara" : "Encender cámara"; dibujo: @image-url("iconos/camara.svg"); modo: Datos.camara ? 2 : 0; pulsado => { Datos.llamada("cam"); } }
+                    if !T.movil && Datos.pantalla-compartida: Mando { nombre: "Compartir otra cosa"; dibujo: @image-url("iconos/ventana.svg"); pulsado => { Datos.pulsar("abrir:compartir"); } }
                     if !T.movil: Mando { nombre: Datos.pantalla-compartida ? "Dejar de compartir" : "Compartir pantalla"; dibujo: @image-url("iconos/pantalla.svg"); modo: Datos.pantalla-compartida ? 2 : 0; pulsado => { if Datos.pantalla-compartida { Datos.llamada("pan"); } else { Datos.pulsar("abrir:compartir"); } } }
                     if !T.movil: Mando { nombre: "Micrófono y auriculares"; dibujo: @image-url("iconos/ajustes.svg"); pulsado => { Datos.pulsar("abrir:voz"); } }
                     Mando { nombre: Datos.teatro ? "Ver también el chat" : "Ampliar la llamada"; dibujo: Datos.teatro ? @image-url("iconos/reducir.svg") : @image-url("iconos/ampliar.svg"); pulsado => { Datos.teatro = !Datos.teatro; } }
@@ -1700,6 +1709,83 @@ component PanelLlamada inherits Rectangle {
         }
     }
     Rectangle { y: parent.height - 1px; height: 1px; background: T.linea; }
+}
+
+component Origenes inherits VerticalLayout {
+    in property <string> elegida;
+    callback elige(string);
+    spacing: 8px;
+    if Datos.fuentes.length == 0: Text { text: Datos.buscando-fuentes ? "Buscando pantallas y programas…" : "No hay nada que compartir"; color: T.suave; font-size: 13px; }
+    for grupo in [true, false]: VerticalLayout {
+        spacing: 6px;
+        if Datos.fuentes.length > 0: Text { text: grupo ? "Pantallas" : "Aplicaciones"; color: T.suave; font-size: 13px; font-weight: 600; }
+        for f in Datos.fuentes: VerticalLayout {
+            if f.pantalla == grupo: Rectangle {
+                height: 64px;
+                border-radius: T.chico;
+                border-width: f.id == root.elegida ? 2px : 1px;
+                border-color: f.id == root.elegida ? T.acento : T.linea;
+                background: tf.has-hover || f.id == root.elegida ? T.pasar : transparent;
+                accessible-role: button;
+                accessible-label: f.nombre;
+                accessible-action-default => { root.elige(f.id); }
+                HorizontalLayout {
+                    padding: 6px;
+                    spacing: 12px;
+                    Rectangle { width: 92px; background: black; border-radius: 4px; clip: true; Image { width: 100%; height: 100%; source: f.foto; image-fit: contain; } }
+                    Text { text: f.nombre; color: T.texto; font-size: 14px; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+                }
+                tf := TouchArea { mouse-cursor: pointer; clicked => { root.elige(f.id); } }
+            }
+        }
+    }
+}
+
+/// Vídeo en grande con sus mandos, que se esconden con el cursor a los tres segundos.
+component Visor inherits Rectangle {
+    property <bool> visto: true;
+    callback salir();
+    background: black;
+    init => { self.visto = true; }
+    Timer { interval: 3s; running: root.visto && !mandos.has-hover; triggered => { root.visto = false; } }
+    Image { width: 100%; height: 100%; source: Datos.grande-foto; image-fit: contain; }
+    TouchArea {
+        mouse-cursor: root.visto ? default : none;
+        moved => { root.visto = true; }
+        changed mouse-x => { root.visto = true; }
+        changed mouse-y => { root.visto = true; }
+        double-clicked => { Datos.completa = !Datos.completa; }
+    }
+    if root.visto: Rotulo { x: 14px; y: 14px; sitio: root.width - 28px; texto: Datos.grande-nombre + (Datos.grande-foto.width > 0 ? "" : " · cargando…"); }
+    mandos := TouchArea {
+        visible: root.visto;
+        y: root.height - self.height - 18px;
+        width: min(root.width - 16px, fila.preferred-width);
+        height: 62px;
+        moved => { root.visto = true; }
+        Rectangle {
+            border-radius: 31px;
+            background: T.ventana;
+            border-width: 1px;
+            border-color: T.linea;
+            fila := HorizontalLayout {
+                padding: 8px;
+                spacing: 8px;
+                Mando { nombre: Datos.mudo ? "Activar micrófono" : "Silenciar micrófono"; dibujo: Datos.mudo ? @image-url("iconos/micro-no.svg") : @image-url("iconos/micro.svg"); modo: Datos.mudo ? 1 : 0; pulsado => { Datos.llamada("mudo"); } }
+                Mando { nombre: Datos.sordo ? "Volver a oír" : "Dejar de oír"; dibujo: Datos.sordo ? @image-url("iconos/cascos-no.svg") : @image-url("iconos/cascos.svg"); modo: Datos.sordo ? 1 : 0; pulsado => { Datos.llamada("sordo"); } }
+                if Datos.grande-volumen >= 0: HorizontalLayout {
+                    width: 170px;
+                    spacing: 8px;
+                    padding-left: 6px;
+                    padding-right: 10px;
+                    VerticalLayout { alignment: center; Image { width: 20px; height: 20px; source: @image-url("iconos/altavoz.svg"); colorize: T.texto; } }
+                    VerticalLayout { alignment: center; horizontal-stretch: 1; Barra { hasta: 200; v: Datos.grande-volumen; cambia(n) => { root.visto = true; Datos.llamada("sonido:" + Datos.grande + ":" + n); } } }
+                }
+                Mando { nombre: Datos.completa ? "Ver en la ventana (F)" : "Pantalla completa (F)"; dibujo: Datos.completa ? @image-url("iconos/reducir.svg") : @image-url("iconos/ampliar.svg"); pulsado => { Datos.completa = !Datos.completa; } }
+                Mando { nombre: "Salir (Esc)"; dibujo: @image-url("iconos/cerrar.svg"); modo: 3; largo: true; pulsado => { root.salir(); } }
+            }
+        }
+    }
 }
 
 component LlamadaEntrante inherits Rectangle {
@@ -2485,6 +2571,7 @@ component Dialogo inherits Rectangle {
                             }
                             rt := TouchArea { mouse-cursor: pointer; clicked => { Datos.pulsar(c.id); } }
                         }
+                        if c.tipo == "fuentes": Origenes { property <string> cual: c.valor; elegida: self.cual; elige(x) => { self.cual = x; Datos.campo-texto(i, x); } }
                         if c.tipo == "titulo": VerticalLayout { padding-top: i == 0 ? 0px : 14px; Text { text: c.texto; color: T.texto; font-weight: 700; font-size: 16px; } }
                         if c.tipo == "nota": Text { text: c.texto; color: T.suave; font-size: 13px; wrap: word-wrap; }
                         if c.tipo == "texto" || c.tipo == "secreto" || c.tipo == "area" || c.tipo == "lista": Text { text: c.texto; color: T.suave; font-size: 13px; }
@@ -2728,7 +2815,10 @@ export component Ventana inherits Window {
     background: T.base;
     default-font-family: T.letra;
     property <bool> cine: Datos.grande != "" && !Datos.grande.starts-with("foto:") && !T.movil;
-    changed cine => { self.full-screen = self.cine; if self.cine { fs.focus(); } }
+    property <bool> antes;
+    property <bool> llena: self.cine && Datos.completa;
+    changed cine => { if self.cine { fs.focus(); } else { Datos.completa = false; } }
+    changed llena => { if self.llena { self.antes = self.full-screen; self.full-screen = true; fs.focus(); } else { self.full-screen = self.antes; } }
     public function claro(si: bool) { Palette.color-scheme = si ? ColorScheme.light : ColorScheme.dark; }
     Luz { }
     property <bool> estrecho: root.width < 760px;
@@ -2740,6 +2830,8 @@ export component Ventana inherits Window {
         key-pressed(e) => {
             if Teclas.usa(e) { return accept; }
             if e.text == Key.F11 { root.full-screen = !root.full-screen; return accept; }
+            if root.cine && !Datos.dialogo && (e.text == "f" || e.text == "F") && !e.modifiers.control && !e.modifiers.alt { Datos.completa = !Datos.completa; return accept; }
+            if e.text == Key.Escape && root.llena { Datos.completa = false; return accept; }
             if e.text == Key.Escape && Datos.grande != "" { Datos.grande = ""; return accept; }
             if e.text == Key.Escape && Datos.dialogo { Datos.dialogo = false; return accept; }
             if e.text == Key.Escape && Datos.panel != "" { Datos.panel = ""; return accept; }
@@ -2790,7 +2882,8 @@ export component Ventana inherits Window {
             Hallados { x: parent.width - self.width; width: min(380px, parent.width); lleno: true; }
         }
         if Datos.sin-conexion && Datos.pantalla == "app": Rectangle { y: 0; height: 26px; background: T.rojo; Text { text: "Sin conexión. Reintentando…"; color: white; font-size: 13px; } }
-        if Datos.grande != "": Rectangle {
+        if root.cine: Visor { salir => { Datos.grande = ""; Datos.grande-foto = @image-url(""); fs.focus(); } }
+        if Datos.grande != "" && !root.cine: Rectangle {
             background: black;
             property <float> aj: Datos.grande.starts-with("foto:") ? min(1, min((zona.width - 40px) / max(1px, Datos.grande-foto.width * 1px), (zona.height - 40px) / max(1px, Datos.grande-foto.height * 1px))) : 0;
             Image { width: parent.aj > 0 ? Datos.grande-foto.width * 1px * parent.aj : parent.width; height: parent.aj > 0 ? Datos.grande-foto.height * 1px * parent.aj : parent.height; source: Datos.grande-foto; image-fit: contain; }

@@ -235,6 +235,7 @@ pub struct Guardado {
     pub plegadas: std::collections::HashSet<String>,
     pub calidad: String,
     pub nitidez: bool,
+    pub sin_sonido: bool,
     pub menciones: std::collections::HashMap<String, u32>,
     pub frase: String,
     /// Si se enseña a qué se está jugando; sin responder todavía, nada.
@@ -248,6 +249,7 @@ pub struct Guardado {
     /// Los avisos dicen quién escribe, pero no qué.
     pub sin_texto: bool,
     pub guia: bool,
+    pub pantalla_muda: bool,
 }
 impl Guardado {
     pub fn tecla_de_hablar(&self) -> u32 {

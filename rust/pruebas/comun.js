@@ -10,10 +10,10 @@ const sql = (q, p = []) => new Promise((res, rej) => {
 });
 
 class App {
-  constructor(n, i, web) {
+  constructor(n, i, env = {}) {
     this.n = n; this.cola = []; this.datos = path.join(SALIDA, n);
-    if (web) return;
-    this.p = spawn(EXE, [], { env: { ...process.env, RESPAWN_URL: "http://127.0.0.1:" + PUERTO, RESPAWN_DATOS: this.datos, RESPAWN_PUERTO: String(PUERTO - 7300 + i), SLINT_BACKEND: "winit-software" } });
+    if (env === true) return;
+    this.p = spawn(env.EXE || EXE, [], { windowsHide: true, env: { ...process.env, ...env, RESPAWN_URL: "http://127.0.0.1:" + PUERTO, RESPAWN_DATOS: this.datos, RESPAWN_PUERTO: String(PUERTO - 7300 + i), SLINT_BACKEND: "winit-software" } });
     hijos.push(this.p);
     let b = "";
     this.p.stdout.on("data", c => { b += c; let k; while ((k = b.indexOf("\n")) >= 0) { this.cola.shift()?.(b.slice(0, k).trim()); b = b.slice(k + 1); } });

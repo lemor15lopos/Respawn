@@ -27,10 +27,10 @@ pub use nativo::*;
 #[cfg(not(target_arch = "wasm32"))]
 mod nativo {
 use super::*;
-use audio::{Audio, Mesa, Trama};
+use audio::{Audio, Mesa, Trama, PAN};
 pub use audio::{aparatos, elegir, hablar, limpiar, nombre_tecla, pulsada};
-pub use video::{captura, Cuadro, Pintor};
-use video::{Emisor, Receptor, TramaV};
+pub use video::{captura, fuentes, Cuadro, Fuente, Pintor};
+use video::{Emisor, Receptor, TramaV, SON};
 use opus_pure::{OpusDecoder, MAX_PACKET_SAMPLES};
 use serde_json::{json, Value};
 use std::{
@@ -93,6 +93,16 @@ impl Llamada {
     pub fn apagar(&self, q: Que) {
         self.video.apagar(q);
     }
+    /// Qué se enviará al encender la pantalla (vacío: el monitor principal). Si ya se comparte, cambia sin cortar.
+    pub fn compartir(&self, fuente: &str, sonido: bool) {
+        *self.video.elegida.lock().unwrap() = (fuente.into(), sonido);
+        self.video.version.fetch_add(1, Relaxed);
+    }
+    /// Si se ha dejado de compartir porque se cerró la ventana.
+    #[cfg(windows)]
+    pub fn cerrada(&self) -> bool {
+        self.video.cerrada.swap(false, Relaxed)
+    }
     pub fn emite(&self, q: Que) -> bool {
         self.video.activo(q)
     }
@@ -105,7 +115,7 @@ impl Llamada {
         }
         let (tx, rx) = unbounded_channel();
         self.pares.insert(ses.into(), tx);
-        let p = Par { yo: self.ses.clone(), ses: ses.into(), educado: self.ses.as_str() < ses, mesa: self.audio.mesa.clone(), avisos: self.avisos.clone(), redes: self.redes.clone(), pistas: HashMap::new(), mid: None, unido: false, video: self.video.clone(), mids: [None; 2], nuevos: [None; 2], flujos: HashMap::new(), receptores: HashMap::new(), pide: HashMap::new() };
+        let p = Par { yo: self.ses.clone(), ses: ses.into(), educado: self.ses.as_str() < ses, mesa: self.audio.mesa.clone(), avisos: self.avisos.clone(), redes: self.redes.clone(), pistas: HashMap::new(), mid: None, unido: false, hubo: false, video: self.video.clone(), mids: [None; 3], nuevos: [None; 3], flujos: HashMap::new(), receptores: HashMap::new(), pide: HashMap::new() };
         tokio::spawn(p.vivir(rx, self.audio.tramas.subscribe()));
     }
     pub fn recibir(&mut self, ses: &str, senal: Value) {
@@ -140,6 +150,14 @@ impl Llamada {
     pub fn volumen(&self, ses: &str, v: f32) {
         self.audio.mesa.volumen(ses, v);
     }
+    /// Volumen del sonido de la pantalla de esa persona, de 0 a 4.
+    pub fn volumen_pantalla(&self, ses: &str, v: f32) {
+        self.audio.mesa.volumen(&format!("{PAN}{ses}"), v);
+    }
+    /// Si su pantalla trae sonido.
+    pub fn pantalla_suena(&self, ses: &str) -> bool {
+        self.audio.mesa.pantalla_suena(ses)
+    }
     pub fn niveles(&self) -> HashMap<String, f32> {
         self.audio.mesa.niveles()
     }
@@ -171,9 +189,31 @@ fn respuesta_stun(b: &[u8], id: &[u8]) -> Option<SocketAddr> {
     }
     None
 }
-async fn publica(s: &UdpSocket) -> Option<SocketAddr> {
+/// Las direcciones STUN, preguntadas una vez para todas las conexiones. Si el nombre no se resuelve se espera cada vez más (de 5 s a 10 min) antes de volver a preguntar.
+async fn servidores() -> Vec<SocketAddr> {
+    static YA: tokio::sync::Mutex<(Vec<SocketAddr>, Option<Instant>, u32)> = tokio::sync::Mutex::const_new((vec![], None, 0));
     if cfg!(feature = "prueba") {
-        return None; // las pruebas no preguntan nada a internet
+        return vec![];
+    }
+    let mut y = YA.lock().await;
+    if y.1.is_none_or(|t| t <= Instant::now()) {
+        let mut l = vec![];
+        for h in STUN {
+            let r = tokio::time::timeout(Duration::from_secs(3), tokio::net::lookup_host(h)).await;
+            l.extend(r.ok().and_then(Result::ok).and_then(|mut l| l.find(|a| a.is_ipv4())));
+        }
+        let espera = if l.is_empty() { y.2 += 1; (5u64 << (y.2 - 1).min(7)).min(600) } else { y.2 = 0; 3600 };
+        y.1 = Some(Instant::now() + Duration::from_secs(espera));
+        if !l.is_empty() {
+            y.0 = l;
+        }
+    }
+    y.0.clone()
+}
+async fn publica(s: &UdpSocket) -> Option<SocketAddr> {
+    let l = servidores().await;
+    if l.is_empty() {
+        return None;
     }
     let mut id = vec![0x21, 0x12, 0xa4, 0x42];
     let r = std::collections::hash_map::RandomState::new();
@@ -182,8 +222,7 @@ async fn publica(s: &UdpSocket) -> Option<SocketAddr> {
     }
     id.truncate(16);
     let pide = [&[0, 1, 0, 0][..], &id].concat();
-    for h in STUN {
-        let Some(a) = tokio::net::lookup_host(h).await.ok().and_then(|mut l| l.find(|a| a.is_ipv4())) else { continue };
+    for a in l {
         let _ = s.send_to(&pide, a).await;
     }
     let espera = async {
@@ -218,9 +257,12 @@ struct Par {
     pistas: HashMap<Mid, Pista>,
     mid: Option<Mid>,
     unido: bool,
+    /// Si esta conexión ha llegado a funcionar.
+    hubo: bool,
     video: Arc<Emisor>,
-    mids: [Option<(Mid, bool)>; 2],
-    nuevos: [Option<(Mid, bool)>; 2],
+    /// Lo que se envía además de la voz: cámara, pantalla y sonido de la pantalla.
+    mids: [Option<(Mid, bool)>; 3],
+    nuevos: [Option<(Mid, bool)>; 3],
     flujos: HashMap<Mid, String>,
     receptores: HashMap<Mid, (String, Receptor)>,
     pide: HashMap<Mid, Instant>,
@@ -241,6 +283,7 @@ impl Par {
         let _ = self.avisos.send(Aviso::Senal { para: self.ses.clone(), datos });
     }
     fn estado(&mut self, unido: bool) {
+        self.hubo |= unido;
         if self.unido != unido {
             self.unido = unido;
             let _ = self.avisos.send(Aviso::Estado { ses: self.ses.clone(), unido });
@@ -250,7 +293,7 @@ impl Par {
         match e {
             Event::Connected => self.estado(true),
             Event::KeyframeRequest(r) => {
-                for (i, m) in self.mids.iter().enumerate() {
+                for (i, m) in self.mids[..SON].iter().enumerate() {
                     if m.is_some_and(|m| m.0 == r.mid) {
                         self.video.clave[i].store(true, Relaxed);
                     }
@@ -261,7 +304,7 @@ impl Par {
                 if self.receptores.get(&d.mid).is_none_or(|r| r.0 != *f) {
                     self.receptores.insert(d.mid, (f.clone(), Receptor::new(self.ses.clone(), f.clone(), self.video.clone())));
                 }
-                if !self.receptores[&d.mid].1.meter(d.data) || !d.contiguous {
+                if !self.receptores[&d.mid].1.meter(d.data, d.contiguous) || !d.contiguous {
                     self.pide.entry(d.mid).or_insert_with(Instant::now);
                 }
             }
@@ -276,7 +319,10 @@ impl Par {
                 self.mid.get_or_insert(m.mid);
             }
             Event::MediaData(d) => {
-                let clave = format!("{}/{}", self.ses, d.mid);
+                // El sonido de una pantalla va en el mismo flujo que su vídeo.
+                let f = self.flujos.get(&d.mid);
+                let pan = self.mid != Some(d.mid) && f.is_some_and(|f| f.starts_with("pan-") || self.flujos.iter().any(|(m, g)| *m != d.mid && g == f));
+                let clave = format!("{}{}/{}", if pan { PAN } else { "" }, self.ses, d.mid);
                 if !self.pistas.contains_key(&d.mid) {
                     let Ok(opus) = OpusDecoder::new(48_000, 1) else { return };
                     self.pistas.insert(d.mid, Pista { opus, clave });
@@ -313,11 +359,11 @@ impl Par {
         let quiere = *self.video.quiere.borrow();
         self.nuevos = self.mids;
         let mut c = rtc.sdp_api();
-        for (i, q) in [Que::Cam, Que::Pan].into_iter().enumerate() {
+        for (i, (t, clase, fin)) in [("cam", MediaKind::Video, "v"), ("pan", MediaKind::Video, "v"), ("pan", MediaKind::Audio, "a")].into_iter().enumerate() {
             match self.nuevos[i] {
                 None if quiere[i] => {
-                    let f = format!("{}-{}", if q == Que::Cam { "cam" } else { "pan" }, self.yo);
-                    self.nuevos[i] = Some((c.add_media(MediaKind::Video, Direction::SendOnly, Some(f.clone()), Some(format!("{f}-v")), None), true));
+                    let f = format!("{t}-{}", self.yo);
+                    self.nuevos[i] = Some((c.add_media(clase, Direction::SendOnly, Some(f.clone()), Some(format!("{f}-{fin}")), None), true));
                 }
                 Some((m, va)) if va != quiere[i] => {
                     c.set_direction(m, if quiere[i] { Direction::SendOnly } else { Direction::Inactive });
@@ -343,19 +389,26 @@ impl Par {
     }
 
     async fn vivir(mut self, mut ordenes: UnboundedReceiver<Value>, mut voz: broadcast::Receiver<Trama>) {
+        let mut espera = 1;
         while self.intentar(&mut ordenes, &mut voz).await {
+            espera = if std::mem::take(&mut self.hubo) { 1 } else { (espera * 2).min(30) };
             self.estado(false);
-            (self.mid, self.mids, self.nuevos) = (None, [None; 2], [None; 2]);
+            (self.mid, self.mids, self.nuevos) = (None, [None; 3], [None; 3]);
             self.pistas.clear();
             self.flujos.clear();
             self.receptores.clear();
             self.pide.clear();
-            tokio::time::sleep(Duration::from_secs(1)).await;
+            // Si la otra parte da señales, no hay que esperar más.
+            let fin = Instant::now() + Duration::from_secs(espera);
+            while Instant::now() < fin && ordenes.is_empty() && !ordenes.is_closed() {
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
         }
     }
     /// Devuelve true si la conexión se ha estropeado y hay que empezar otra.
     async fn intentar(&mut self, ordenes: &mut UnboundedReceiver<Value>, voz: &mut broadcast::Receiver<Trama>) -> bool {
         let mut video = self.video.tramas.subscribe();
+        let mut sonido = self.video.sonido.subscribe();
         let mut quiere = self.video.quiere.subscribe();
         let Ok(s) = UdpSocket::bind("0.0.0.0:0").await else { return true };
         let _ = socket2::SockRef::from(&s).set_recv_buffer_size(2 << 20);
@@ -366,10 +419,8 @@ impl Par {
         if let Ok(c) = Candidate::host(local, "udp") {
             rtc.add_local_candidate(c);
         }
-        if !cfg!(feature = "prueba") {
-            if let Some(c) = publica(&s).await.and_then(|a| Candidate::server_reflexive(a, local, "udp").ok()) {
-                rtc.add_local_candidate(c);
-            }
+        if let Some(c) = publica(&s).await.and_then(|a| Candidate::server_reflexive(a, local, "udp").ok()) {
+            rtc.add_local_candidate(c);
         }
         let mut oferta = if self.educado { None } else { self.ofrecer(&mut rtc, false) };
         let mut buf = vec![0; 2000];
@@ -426,6 +477,12 @@ impl Par {
                     if let (Ok(t), true) = (t, self.unido) {
                         self.enviar_video(&mut rtc, t);
                     }
+                }
+                t = sonido.recv() => {
+                    let (Ok((t, tiempo)), true, Some((m, true))) = (t, self.unido, self.mids[SON]) else { continue };
+                    let Some(w) = rtc.writer(m) else { continue };
+                    let Some(pt) = w.payload_params().next().map(|p| p.pt()) else { continue };
+                    let _ = w.write(pt, Instant::now(), MediaTime::new(tiempo, Frequency::FORTY_EIGHT_KHZ), t);
                 }
                 _ = quiere.changed() => {}
                 _ = vigia.tick() => {

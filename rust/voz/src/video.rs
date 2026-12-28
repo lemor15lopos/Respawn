@@ -6,14 +6,16 @@ use openh264::{
 };
 use std::{
     sync::{
-        atomic::{AtomicBool, AtomicU32, Ordering::Relaxed},
-        mpsc::{channel, sync_channel, Receiver, Sender, SyncSender, TrySendError},
+        atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering::Relaxed},
+        mpsc::{channel, sync_channel, SyncSender},
         Arc, Mutex,
     },
     time::{Duration, Instant},
 };
 use tokio::sync::{broadcast, watch};
 
+/// Puesto del sonido de la pantalla, detrás de `Que`.
+pub const SON: usize = 2;
 pub struct Cuadro {
     pub ancho: u32,
     pub alto: u32,
@@ -21,61 +23,139 @@ pub struct Cuadro {
 }
 /// Recibe cada imagen: sesión (vacía si es la propia), flujo e imagen.
 pub type Pintor = Arc<dyn Fn(&str, &str, Cuadro) + Send + Sync>;
+/// Una pantalla o una ventana que se puede compartir, con su miniatura.
+#[derive(Clone)]
+pub struct Fuente {
+    pub id: String,
+    pub nombre: String,
+    pub pantalla: bool,
+    pub ancho: u32,
+    pub alto: u32,
+    pub rgba: Vec<u8>,
+}
 pub type TramaV = (Que, Arc<[u8]>, u64);
-type Fuente = Box<dyn FnMut(&mut Vec<u8>) -> Option<(usize, usize)>>;
+/// Trama y si sigue a la anterior sin faltar nada.
+pub(crate) type Trozo = (Arc<[u8]>, bool);
+/// Deja en el búfer la siguiente imagen, en BGRA, y dice su tamaño (0: no hay ninguna nueva).
+pub(crate) type Imagenes = Box<dyn FnMut(&mut Vec<u8>) -> Option<(usize, usize)>>;
 
 pub struct Emisor {
     pub tramas: broadcast::Sender<TramaV>,
-    pub quiere: watch::Sender<[bool; 2]>,
+    /// Sonido de lo que se comparte, en Opus.
+    pub sonido: broadcast::Sender<crate::audio::Trama>,
+    /// Cámara, pantalla y sonido de la pantalla.
+    pub quiere: watch::Sender<[bool; 3]>,
     pub clave: [AtomicBool; 2],
     /// Anchura a la que se ven las imágenes, para no preparar más píxeles de los necesarios.
     pub anchura: Arc<AtomicU32>,
     pub pintor: Pintor,
     pub calidad: Mutex<Calidad>,
+    /// Qué se comparte y si va con su sonido.
+    pub elegida: Mutex<(String, bool)>,
+    /// Cambia cada vez que se elige otra cosa u otra calidad.
+    pub version: AtomicU32,
+    /// Se ha cerrado la ventana que se compartía.
+    pub cerrada: AtomicBool,
+    /// Bits por segundo que aguanta la conexión (0: no se sabe).
+    pub tope: AtomicU32,
+    pub nacido: Instant,
 }
 impl Emisor {
     pub fn new(pintor: Pintor) -> Arc<Self> {
-        Arc::new(Self { tramas: broadcast::channel(64).0, quiere: watch::channel([false; 2]).0, clave: Default::default(), anchura: Arc::new(AtomicU32::new(960)), pintor, calidad: Default::default() })
+        Arc::new(Self {
+            tramas: broadcast::channel(64).0, sonido: broadcast::channel(64).0, quiere: watch::channel([false; 3]).0, clave: Default::default(), anchura: Arc::new(AtomicU32::new(960)), pintor, calidad: Default::default(),
+            elegida: Default::default(), version: AtomicU32::new(0), cerrada: AtomicBool::new(false), tope: AtomicU32::new(0), nacido: Instant::now(),
+        })
     }
     pub fn activo(&self, q: Que) -> bool {
         self.quiere.borrow()[q as usize]
     }
     pub fn apagar(&self, q: Que) {
-        self.quiere.send_if_modified(|v| std::mem::replace(&mut v[q as usize], false));
+        self.quiere.send_if_modified(|v| {
+            if q == Que::Pan {
+                v[SON] = false;
+            }
+            std::mem::replace(&mut v[q as usize], false)
+        });
     }
     /// Empieza a capturar. Devuelve false si no hay cámara o no se puede capturar.
     pub fn encender(self: &Arc<Self>, q: Que, flujo: String) -> bool {
         if self.activo(q) {
             return true;
         }
-        let (tx, rx) = std::sync::mpsc::channel();
+        let (tx, rx) = channel();
         let e = self.clone();
         std::thread::spawn(move || {
+            if q == Que::Pan {
+                #[cfg(windows)]
+                crate::win::transmite::pantalla(&e, &flujo, tx);
+                return;
+            }
             let mut b = vec![];
-            let c = *e.calidad.lock().unwrap();
-            let listo = abrir(q, c).and_then(|mut f| (0..50).find_map(|_| f(&mut b)).map(|t| (f, t)));
-            let Some((fuente, tam)) = listo else { return tx.send(false).unwrap_or(()) };
+            let Some((fuente, tam)) = camara().and_then(|mut f| (0..50).find_map(|_| f(&mut b)).map(|t| (f, t))) else { return tx.send(false).unwrap_or(()) };
             e.quiere.send_modify(|v| v[q as usize] = true);
             let _ = tx.send(true);
-            emitir(&e, q, c, &flujo, fuente, b, tam);
+            emitir(&e, &flujo, fuente, b, tam);
             e.apagar(q);
         });
         rx.recv_timeout(Duration::from_secs(8)).unwrap_or(false)
     }
 }
+fn camara() -> Option<Imagenes> {
+    #[cfg(feature = "prueba")]
+    return Some(fingida("cam"));
+    #[cfg(all(windows, not(feature = "prueba")))]
+    return crate::win::camara::Camara::abrir().ok().map(|mut c| Box::new(move |b: &mut Vec<u8>| c.foto(b)) as Imagenes);
+    #[cfg(not(any(windows, feature = "prueba")))]
+    None
+}
 
-fn emitir(e: &Emisor, q: Que, cal: Calidad, flujo: &str, mut fuente: Fuente, mut b: Vec<u8>, mut tam: (usize, usize)) -> Option<()> {
-    let (fps, bits, uso) = match q {
-        Que::Cam => (24, 900_000, UsageType::CameraVideoRealTime),
-        Que::Pan => (cal.fps.clamp(5, 60), cal.bits, if cal.fluida { UsageType::CameraVideoRealTime } else { UsageType::ScreenContentRealTime }),
-    };
-    let c = EncoderConfig::new().bitrate(BitRate::from_bps(bits)).max_frame_rate(FrameRate::from_hz(fps as f32)).usage_type(uso).profile(Profile::Baseline).sps_pps_strategy(SpsPpsStrategy::ConstantId).num_threads(if q == Que::Pan { 4 } else { 1 }).complexity(Complexity::Low);
+/// Envía el sonido de lo que se comparte mientras dure y se haya pedido.
+#[cfg(windows)]
+pub(crate) fn sonar(e: Arc<Emisor>) {
+    while e.activo(Que::Pan) {
+        let (version, (id, con)) = (e.version.load(Relaxed), e.elegida.lock().unwrap().clone());
+        let sigue = || e.activo(Que::Pan) && e.version.load(Relaxed) == version;
+        let real = !cfg!(feature = "prueba") || std::env::var_os("SONIDO_REAL").is_some();
+        let abierta = if con && real { crate::win::sonido::Escucha::abrir(&id).inspect_err(|x| eprintln!("sonido: {x}")).ok() } else { None };
+        let suena = con && (abierta.is_some() || !real);
+        e.quiere.send_if_modified(|v| v[Que::Pan as usize] && std::mem::replace(&mut v[SON], suena) != suena);
+        let Some(mut opus) = opus_pure::OpusEncoder::new(48_000, 2, opus_pure::Application::Audio).ok().filter(|_| suena) else {
+            while sigue() {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            continue;
+        };
+        opus.bitrate_bps = 128_000;
+        let (mut junta, mut callado, mut n) = (Vec::<f32>::new(), 0u32, 0u64);
+        while sigue() {
+            std::thread::sleep(Duration::from_millis(10));
+            match &abierta {
+                Some(a) if a.leer(&mut junta).is_err() => break,
+                Some(_) => {}
+                None => junta.extend((0..960).map(|i| ((n * 960 + i) as f32 / 2.0 * 330.0 * std::f32::consts::TAU / 48_000.0).sin() * 0.2)),
+            }
+            n += 1;
+            while junta.len() >= 1920 {
+                let x: Vec<f32> = junta.drain(..1920).collect();
+                callado = if x.iter().all(|s| s.abs() < 1e-4) { callado + 1 } else { 0 };
+                let mut b = [0u8; 1275];
+                if callado < 5 || callado % 50 == 0 {
+                    if let Ok(k) = opus.encode(&x, 960, &mut b) {
+                        let _ = e.sonido.send((b[..k].into(), e.nacido.elapsed().as_millis() as u64 * 48));
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Envía la cámara hasta que se apague o deje de dar imagen.
+fn emitir(e: &Emisor, flujo: &str, mut fuente: Imagenes, mut b: Vec<u8>, mut tam: (usize, usize)) -> Option<()> {
+    let c = EncoderConfig::new().bitrate(BitRate::from_bps(900_000)).max_frame_rate(FrameRate::from_hz(24.0)).usage_type(UsageType::CameraVideoRealTime).profile(Profile::Baseline).sps_pps_strategy(SpsPpsStrategy::ConstantId).num_threads(1).complexity(Complexity::Low);
     let mut cod = Encoder::with_api_config(OpenH264API::from_source(), c).ok()?;
     let mut yuv = YUVBuffer::new(tam.0, tam.1);
-    let (inicio, paso) = (Instant::now(), Duration::from_micros(1_000_000 / fps as u64));
-    let mut toca = inicio;
-    let mut vista = inicio - Duration::from_secs(1);
-    let (libres, muestra) = mirador(e, flujo);
+    let (mut toca, paso, q) = (Instant::now(), Duration::from_micros(1_000_000 / 24), Que::Cam);
     while e.activo(q) {
         if yuv.dimensions() != tam {
             yuv = YUVBuffer::new(tam.0, tam.1);
@@ -87,17 +167,10 @@ fn emitir(e: &Emisor, q: Que, cal: Calidad, flujo: &str, mut fuente: Fuente, mut
         if let Ok(x) = cod.encode(&yuv) {
             let v = x.to_vec();
             if !v.is_empty() {
-                let _ = e.tramas.send((q, v.into(), inicio.elapsed().as_micros() as u64 * 9 / 100));
+                let _ = e.tramas.send((q, v.into(), e.nacido.elapsed().as_micros() as u64 * 9 / 100));
             }
         }
-        if q == Que::Cam {
-            (e.pintor)("", flujo, reducir(&yuv, 480));
-        } else if vista.elapsed() > Duration::from_millis(30) {
-            if let Ok(libre) = libres.try_recv() {
-                vista = Instant::now();
-                let _ = muestra.send(std::mem::replace(&mut yuv, libre));
-            }
-        }
+        (e.pintor)("", flujo, reducir(&yuv, 480));
         toca = (toca + paso).max(Instant::now());
         std::thread::sleep(toca.saturating_duration_since(Instant::now()));
         let mut fallos = 0;
@@ -115,24 +188,8 @@ fn emitir(e: &Emisor, q: Que, cal: Calidad, flujo: &str, mut fuente: Fuente, mut
     Some(())
 }
 
-/// Pinta la pantalla propia en otro hilo, para no frenar lo que se envía. Los búferes van y vuelven sin copiarse.
-fn mirador(e: &Emisor, flujo: &str) -> (Receiver<YUVBuffer>, Sender<YUVBuffer>) {
-    let ((devuelve, libres), (muestra, rx)) = (channel(), channel::<YUVBuffer>());
-    let _ = devuelve.send(YUVBuffer::new(2, 2));
-    let (pintor, ancho, flujo) = (e.pintor.clone(), e.anchura.clone(), flujo.to_string());
-    std::thread::spawn(move || {
-        for y in rx {
-            pintor("", &flujo, reducir(&y, ancho.load(Relaxed)));
-            if devuelve.send(y).is_err() {
-                break;
-            }
-        }
-    });
-    (libres, muestra)
-}
-
 /// Pasa la imagen a RGBA ya al tamaño en que se va a ver.
-fn reducir(y: &impl YUVSource, tope: u32) -> Cuadro {
+pub(crate) fn reducir(y: &impl YUVSource, tope: u32) -> Cuadro {
     let (w, h) = y.dimensions();
     let an = w.min(tope.max(160) as usize);
     let al = (h * an / w).max(1);
@@ -163,256 +220,137 @@ fn reducir(y: &impl YUVSource, tope: u32) -> Cuadro {
     Cuadro { ancho: an as u32, alto: al as u32, rgba }
 }
 
+/// Las partes (NAL) de una trama H.264, sin el separador.
+pub(crate) fn partes(b: &[u8]) -> impl Iterator<Item = &[u8]> {
+    let busca = |d: usize| b.get(d..).and_then(|r| r.windows(3).position(|x| x == [0, 0, 1])).map(|i| d + i);
+    let mut i = busca(0);
+    std::iter::from_fn(move || {
+        let a = i? + 3;
+        i = busca(a);
+        Some(&b[a..i.unwrap_or(b.len())])
+    })
+}
+/// Si la trama se puede ver sin las anteriores.
+pub(crate) fn es_clave(b: &[u8]) -> bool {
+    partes(b).take(4).any(|n| n.first().is_some_and(|x| matches!(x & 31, 5 | 7)))
+}
+
 /// Descodifica en su propio hilo; `meter` devuelve false si hay que pedir una imagen completa.
 pub struct Receptor {
-    cola: SyncSender<Arc<[u8]>>,
+    cola: SyncSender<Trozo>,
+    /// Tramas que esperan a descodificarse.
+    n: Arc<AtomicUsize>,
     mal: Arc<AtomicBool>,
 }
 impl Receptor {
     pub fn new(ses: String, flujo: String, e: Arc<Emisor>) -> Self {
-        let (cola, rx) = sync_channel::<Arc<[u8]>>(90);
-        let mal = Arc::new(AtomicBool::new(false));
-        let m = mal.clone();
-        std::thread::spawn(move || {
-            let Ok(mut d) = openh264::decoder::Decoder::new() else { return };
-            let mut ultimo = Instant::now() - Duration::from_secs(1);
-            let mut primero = rx.recv().ok();
-            while let Some(b) = primero.take() {
-                let sigue = rx.try_recv().ok();
-                match d.decode(&b) {
-                    Ok(Some(y)) if sigue.is_none() && ultimo.elapsed() > Duration::from_millis(15) => {
-                        ultimo = Instant::now();
-                        (e.pintor)(&ses, &flujo, reducir(&y, e.anchura.load(Relaxed)));
-                    }
-                    Ok(_) => {}
-                    Err(_) => m.store(true, Relaxed),
-                }
-                primero = sigue.or_else(|| rx.recv().ok());
-            }
-        });
-        Self { cola, mal }
+        let (cola, rx) = sync_channel(90);
+        let (n, mal) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicBool::new(false)));
+        let (a, b) = (n.clone(), mal.clone());
+        std::thread::spawn(move || recibir(e, ses, flujo, rx, a, b));
+        Self { cola, n, mal }
     }
-    pub fn meter(&self, b: Arc<[u8]>) -> bool {
-        let lleno = matches!(self.cola.try_send(b), Err(TrySendError::Full(_)));
+    /// `seguida`: no falta nada entre la anterior y esta.
+    pub fn meter(&self, b: Arc<[u8]>, seguida: bool) -> bool {
+        self.n.fetch_add(1, Relaxed);
+        let lleno = self.cola.try_send((b, seguida)).is_err();
+        if lleno {
+            self.n.fetch_sub(1, Relaxed);
+        }
         !self.mal.swap(false, Relaxed) && !lleno
     }
 }
+#[cfg(windows)]
+use crate::win::recibe::recibir;
+#[cfg(not(windows))]
+fn recibir(e: Arc<Emisor>, ses: String, flujo: String, rx: std::sync::mpsc::Receiver<Trozo>, cola: Arc<AtomicUsize>, mal: Arc<AtomicBool>) {
+    let Ok(mut d) = openh264::decoder::Decoder::new() else { return };
+    let (mut ultimo, mut espera) = (Instant::now() - Duration::from_secs(1), true);
+    while let Ok((b, seguida)) = rx.recv() {
+        let atrasada = cola.fetch_sub(1, Relaxed) > 1;
+        espera = !es_clave(&b) && (espera || !seguida);
+        if espera {
+            mal.store(true, Relaxed);
+            continue;
+        }
+        match d.decode(&b) {
+            Ok(Some(y)) if !atrasada && ultimo.elapsed() > Duration::from_millis(15) => {
+                ultimo = Instant::now();
+                (e.pintor)(&ses, &flujo, reducir(&y, e.anchura.load(Relaxed)));
+            }
+            Ok(_) => {}
+            Err(_) => espera = true,
+        }
+    }
+}
 
+/// Lo que se puede compartir ahora: pantallas y ventanas, con su miniatura.
+pub fn fuentes() -> Vec<Fuente> {
+    #[cfg(feature = "prueba")]
+    if std::env::var_os("PANTALLA_REAL").is_none() {
+        let f = |id: &str, nombre: &str, c: [u8; 4]| Fuente { id: id.into(), nombre: nombre.into(), pantalla: id.starts_with('p'), ancho: 160, alto: 90, rgba: c.repeat(160 * 90) };
+        return vec![f("p:1", "Pantalla 1 (640 × 360)", [30, 120, 220, 255]), f("p:2", "Pantalla 2 (800 × 600)", [30, 180, 60, 255]), f("v:1", "Juego de prueba", [200, 60, 60, 255]), f("v:2", "Documento quieto", [230, 230, 230, 255])];
+    }
+    #[cfg(windows)]
+    return crate::win::captura::fuentes();
+    #[cfg(not(windows))]
+    vec![]
+}
 /// Una foto de la pantalla: ancho, alto y RGBA.
 pub fn captura() -> Option<(u32, u32, Vec<u8>)> {
-    let mut b = vec![];
-    let (w, h) = abrir(Que::Pan, Calidad { ancho: 3840, alto: 2160, fps: 1, bits: 0, fluida: false })?(&mut b)?;
-    b.chunks_exact_mut(4).for_each(|p| {
-        p.swap(0, 2);
-        p[3] = 255;
-    });
-    Some((w as u32, h as u32, b))
+    #[cfg(feature = "prueba")]
+    {
+        let mut b = vec![];
+        let (w, h) = fingida("p:1")(&mut b)?;
+        return Some((w as u32, h as u32, b));
+    }
+    #[cfg(all(windows, not(feature = "prueba")))]
+    return crate::win::captura::foto();
+    #[cfg(not(any(windows, feature = "prueba")))]
+    None
 }
-fn abrir(q: Que, c: Calidad) -> Option<Fuente> {
-    if cfg!(feature = "prueba") {
-        let mut n = 0usize;
-        if q == Que::Pan && std::env::var_os("PANTALLA_GRANDE").is_some() {
-            return Some(Box::new(move |b| {
-                n += 1;
-                b.clear();
-                for y in 0..1080usize {
-                    for x in 0..1920usize {
-                        let v = if ((x + n * 6) / 7 * 31 + y / 11 * 17) % 5 < 2 { 235 } else { 25 };
-                        b.extend([v, v, if x < 960 { 220 } else { v }, 255]);
-                    }
-                }
-                Some((1920, 1080))
-            }));
-        }
-        return Some(Box::new(move |b| {
-            n += 4;
-            let base = if q == Que::Cam { [40, 40, 220, 255] } else { [220, 120, 30, 255] };
+/// Pantallas y ventanas de mentira: una franja que se mueve, con el momento escrito.
+#[cfg(feature = "prueba")]
+pub(crate) fn fingida(id: &str) -> Imagenes {
+    use crate::marca;
+    let mut n = 0usize;
+    if std::env::var_os("PANTALLA_GRANDE").is_some() {
+        return Box::new(move |b| {
+            n += 1;
             b.clear();
-            (0..360 * 640).for_each(|i| b.extend(if (i % 640usize).abs_diff(n % 640) < 40 { [255; 4] } else { base }));
-            Some((640, 360))
-        }));
+            for y in 0..99usize {
+                let fila: Vec<u8> = (0..1920usize).flat_map(|x| {
+                    let v = if ((x + n * 6) / 7 * 31 + y * 17) % 5 < 2 { 235 } else { 25 };
+                    [v, v, if x < 960 { 220 } else { v }, 255]
+                }).collect();
+                (0..if y < 98 { 11 } else { 2 }).for_each(|_| b.extend_from_slice(&fila));
+            }
+            marca::poner(b, 1920, 1080, marca::ahora());
+            Some((1920, 1080))
+        });
     }
-    captura::abrir(q, c)
-}
-
-#[cfg(not(windows))]
-mod captura {
-    pub fn abrir(_: super::Que, _: super::Calidad) -> Option<super::Fuente> {
-        None
-    }
-}
-#[cfg(windows)]
-mod captura {
-    use super::{Calidad, Fuente, Que};
-    use windows::{
-        core::Interface,
-        Win32::{Graphics::Gdi::*, Media::MediaFoundation::*, System::Com::*, UI::WindowsAndMessaging::*},
+    let (w, h, c, quieta): (usize, usize, [u8; 4], bool) = match id {
+        "cam" => (640, 360, [40, 40, 220, 255], false),
+        "p:2" => (800, 600, [60, 180, 30, 255], false),
+        "v:1" => (480, 700, [60, 60, 200, 255], false),
+        "v:2" => (640, 480, [230, 230, 230, 255], true),
+        "v:cerrada" => return Box::new(move |b| { n += 1; b.resize(640 * 360 * 4, 90); (n < 30).then_some((640, 360)) }),
+        _ => (640, 360, [220, 120, 30, 255], false),
     };
-
-    pub fn abrir(q: Que, c: Calidad) -> Option<Fuente> {
-        if q == Que::Pan { Pantalla::abrir(c.ancho, c.alto).map(|mut p| Box::new(move |b: &mut Vec<u8>| p.foto(b)) as Fuente) } else { Camara::abrir().ok().map(|mut c| Box::new(move |b: &mut Vec<u8>| c.foto(b)) as Fuente) }
-    }
-
-    pub struct Pantalla {
-        pantalla: HDC,
-        memoria: HDC,
-        mapa: HBITMAP,
-        antes: HGDIOBJ,
-        puntos: *mut u8,
-        real: (i32, i32),
-        tam: (i32, i32),
-    }
-    impl Pantalla {
-        pub fn abrir(ancho: u32, alto: u32) -> Option<Self> {
-            // SAFETY: todos los objetos GDI se crean aquí, se comprueban y se liberan en Drop.
-            unsafe {
-                let real = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
-                if real.0 < 2 || real.1 < 2 {
-                    return None;
-                }
-                let f = (ancho as f32 / real.0 as f32).min(alto as f32 / real.1 as f32).min(1.0);
-                let tam = ((real.0 as f32 * f) as i32 & !1, (real.1 as f32 * f) as i32 & !1);
-                let pantalla = GetDC(None);
-                let memoria = CreateCompatibleDC(Some(pantalla));
-                let i = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: tam.0, biHeight: -tam.1, biPlanes: 1, biBitCount: 32, ..Default::default() }, ..Default::default() };
-                let mut puntos = std::ptr::null_mut();
-                let Ok(mapa) = CreateDIBSection(Some(pantalla), &i, DIB_RGB_COLORS, &mut puntos, None, 0) else {
-                    let _ = DeleteDC(memoria);
-                    ReleaseDC(None, pantalla);
-                    return None;
-                };
-                let antes = SelectObject(memoria, mapa.into());
-                SetStretchBltMode(memoria, HALFTONE);
-                Some(Self { pantalla, memoria, mapa, antes, puntos: puntos.cast(), real, tam })
-            }
+    let id = id.to_string();
+    Box::new(move |b| {
+        n += 4;
+        if quieta && n > 4 {
+            return Some((0, 0));
         }
-        pub fn foto(&mut self, b: &mut Vec<u8>) -> Option<(usize, usize)> {
-            // SAFETY: `puntos` apunta a la sección de `mapa`, de tam.0 * tam.1 * 4 bytes, viva mientras viva `self`.
-            unsafe {
-                let (r, t) = (self.real, self.tam);
-                if r == t {
-                    BitBlt(self.memoria, 0, 0, t.0, t.1, Some(self.pantalla), 0, 0, SRCCOPY).ok()?;
-                } else {
-                    StretchBlt(self.memoria, 0, 0, t.0, t.1, Some(self.pantalla), 0, 0, r.0, r.1, SRCCOPY).ok().ok()?;
-                }
-                let mut c = CURSORINFO { cbSize: size_of::<CURSORINFO>() as u32, ..Default::default() };
-                if GetCursorInfo(&mut c).is_ok() && c.flags == CURSOR_SHOWING {
-                    let _ = DrawIconEx(self.memoria, c.ptScreenPos.x * t.0 / r.0, c.ptScreenPos.y * t.1 / r.1, c.hCursor.into(), 0, 0, 0, None, DI_NORMAL);
-                }
-                let _ = GdiFlush();
-                b.clear();
-                b.extend_from_slice(std::slice::from_raw_parts(self.puntos, (t.0 * t.1 * 4) as usize));
-                Some((t.0 as usize, t.1 as usize))
-            }
+        b.clear();
+        let fila: Vec<u8> = (0..w).flat_map(|x| if x.abs_diff(n % w) < 40 { [255; 4] } else { c }).collect();
+        (0..h).for_each(|_| b.extend_from_slice(&fila));
+        if id != "cam" {
+            marca::poner(b, w, h, marca::ahora());
         }
-    }
-    impl Drop for Pantalla {
-        fn drop(&mut self) {
-            // SAFETY: se liberan una sola vez los objetos creados en `abrir`.
-            unsafe {
-                SelectObject(self.memoria, self.antes);
-                let _ = DeleteObject(self.mapa.into());
-                let _ = DeleteDC(self.memoria);
-                ReleaseDC(None, self.pantalla);
-            }
-        }
-    }
-
-    pub struct Camara {
-        lector: IMFSourceReader,
-        fuente: IMFMediaSource,
-        tam: (usize, usize),
-        paso: isize,
-    }
-    const FLUJO: u32 = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
-    impl Camara {
-        pub fn abrir() -> windows::core::Result<Self> {
-            // SAFETY: llamadas COM normales en un hilo propio; los punteros devueltos por MFEnumDeviceSources se toman y se liberan aquí.
-            unsafe {
-                CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
-                MFStartup(MF_VERSION, MFSTARTUP_LITE)?;
-                let mut a = None;
-                MFCreateAttributes(&mut a, 1)?;
-                let a = a.ok_or_else(windows::core::Error::empty)?;
-                a.SetGUID(&MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE, &MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_GUID)?;
-                let (mut lista, mut n) = (std::ptr::null_mut(), 0);
-                MFEnumDeviceSources(&a, &mut lista, &mut n)?;
-                let camaras: Vec<Option<IMFActivate>> = (0..n as usize).map(|i| std::ptr::read(lista.add(i))).collect();
-                CoTaskMemFree(Some(lista as *const _));
-                let c = camaras.into_iter().flatten().next().ok_or_else(windows::core::Error::empty)?;
-                let fuente: IMFMediaSource = c.ActivateObject()?;
-                let mut o = None;
-                MFCreateAttributes(&mut o, 1)?;
-                let o = o.ok_or_else(windows::core::Error::empty)?;
-                o.SetUINT32(&MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, 1)?;
-                let lector = MFCreateSourceReaderFromMediaSource(&fuente, &o)?;
-                let mut mejor: Option<(u64, IMFMediaType)> = None;
-                for i in 0..200 {
-                    let Ok(t) = lector.GetNativeMediaType(FLUJO, i) else { break };
-                    let (Ok(s), Ok(f)) = (t.GetUINT64(&MF_MT_FRAME_SIZE), t.GetUINT64(&MF_MT_FRAME_RATE)) else { continue };
-                    let (w, h, fps) = ((s >> 32), s & 0xffff_ffff, (f >> 32) / (f & 0xffff_ffff).max(1));
-                    let nota = (w * h).abs_diff(640 * 480) + if fps < 20 { 10_000_000 } else { 0 };
-                    if mejor.as_ref().is_none_or(|m| nota < m.0) {
-                        mejor = Some((nota, t));
-                    }
-                }
-                if let Some((_, t)) = mejor {
-                    lector.SetCurrentMediaType(FLUJO, None, &t)?;
-                }
-                let t = MFCreateMediaType()?;
-                t.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
-                t.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_RGB32)?;
-                lector.SetCurrentMediaType(FLUJO, None, &t)?;
-                let t = lector.GetCurrentMediaType(FLUJO)?;
-                let s = t.GetUINT64(&MF_MT_FRAME_SIZE)?;
-                let tam = ((s >> 32) as usize, (s & 0xffff_ffff) as usize);
-                let paso = t.GetUINT32(&MF_MT_DEFAULT_STRIDE).map_or(tam.0 as isize * 4, |p| p as i32 as isize);
-                Ok(Self { lector, fuente, tam, paso })
-            }
-        }
-        pub fn foto(&mut self, b: &mut Vec<u8>) -> Option<(usize, usize)> {
-            // SAFETY: Lock da un puntero válido para `n` bytes hasta Unlock, y solo se lee dentro de ese margen.
-            unsafe {
-                let mut m = None;
-                self.lector.ReadSample(FLUJO, 0, None, None, None, Some(&mut m)).ok()?;
-                let buf = m?.ConvertToContiguousBuffer().ok()?;
-                let (mut p, mut n) = (std::ptr::null_mut(), 0);
-                buf.Lock(&mut p, None, Some(&mut n)).ok()?;
-                let d = std::slice::from_raw_parts(p, n as usize);
-                let (w, h, paso) = (self.tam.0 & !1, self.tam.1 & !1, self.paso.unsigned_abs());
-                b.clear();
-                for y in 0..h {
-                    let f = if self.paso < 0 { self.tam.1 - 1 - y } else { y } * paso;
-                    if let Some(l) = d.get(f..f + w * 4) {
-                        b.extend_from_slice(l);
-                    }
-                }
-                let _ = buf.Unlock();
-                (b.len() == w * h * 4).then_some((w, h))
-            }
-        }
-    }
-    impl Drop for Camara {
-        fn drop(&mut self) {
-            // SAFETY: apaga la cámara; no se vuelve a usar después.
-            unsafe {
-                let _ = self.fuente.cast::<IMFMediaSource>().and_then(|f| f.Shutdown());
-            }
-        }
-    }
-
-    #[cfg(test)]
-    mod pruebas {
-        #[test]
-        fn pantalla() {
-            let mut p = super::Pantalla::abrir(1920, 1080).unwrap();
-            let mut b = vec![];
-            let t = std::time::Instant::now();
-            let (w, h) = p.foto(&mut b).unwrap();
-            println!("pantalla {w}x{h} en {:?}", t.elapsed());
-            assert_eq!(b.len(), w * h * 4);
-        }
-    }
+        Some((w, h))
+    })
 }
 
 #[cfg(test)]
@@ -430,7 +368,7 @@ mod pruebas {
         let mut bien = false;
         while Instant::now() < fin && !bien {
             while let Ok((_, b, _)) = t.try_recv() {
-                r.meter(b);
+                r.meter(b, true);
             }
             while let Ok((s, c)) = rx.try_recv() {
                 assert_eq!(c.rgba.len(), (c.ancho * c.alto * 4) as usize);
@@ -441,5 +379,121 @@ mod pruebas {
         }
         e.apagar(Que::Cam);
         assert!(bien);
+    }
+
+    /// Lo que ve quien mira: tamaño, color de un punto, momento escrito y retraso en milisegundos.
+    #[cfg(windows)]
+    #[test]
+    fn pantalla_va_y_vuelve() {
+        use crate::marca;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let e = Emisor::new(Arc::new(move |s, _, c| drop(tx.send((s.to_string(), c, marca::ahora())))));
+        e.anchura.store(640, Relaxed);
+        *e.calidad.lock().unwrap() = Calidad { ancho: 1920, alto: 1080, fps: 60, bits: 10_000_000, fluida: true };
+        let mut t = e.tramas.subscribe();
+        let elige = |id: &str| {
+            *e.elegida.lock().unwrap() = (id.into(), false);
+            e.version.fetch_add(1, Relaxed);
+        };
+        let r = Receptor::new("otro".into(), "pan-x".into(), e.clone());
+        let mut ver = |que: &str, tam: (u32, u32), color: Option<[u8; 3]>, seg: f32| {
+            let (fin, ini) = (Instant::now() + Duration::from_secs_f32(seg), Instant::now());
+            let (mut n, mut propias, mut retraso, mut bytes, mut bien) = (0, 0, vec![], 0, 0);
+            while Instant::now() < fin {
+                while let Ok((_, b, _)) = t.try_recv() {
+                    bytes += b.len();
+                    if !r.meter(b, true) {
+                        e.clave[1].store(true, Relaxed);
+                    }
+                }
+                while let Ok((s, c, en)) = rx.try_recv() {
+                    if s.is_empty() {
+                        propias += 1;
+                        continue;
+                    }
+                    n += 1;
+                    assert_eq!(c.rgba.len(), (c.ancho * c.alto * 4) as usize);
+                    let p = &c.rgba[((c.alto * 3 / 4 * c.ancho + c.ancho / 2) * 4) as usize..][..3];
+                    let blanco = p.iter().all(|x| *x > 225);
+                    if (c.ancho, c.alto) == tam && (blanco || color.is_none_or(|k| k.iter().zip(p).all(|(a, b)| a.abs_diff(*b) < 14))) {
+                        bien += 1;
+                    }
+                    if let Some(m) = marca::leer(&c.rgba, c.ancho as usize, c.alto as usize) {
+                        retraso.push(en.wrapping_sub(m) as f32 / 10.0);
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            retraso.sort_by(f32::total_cmp);
+            println!("{que}: {:.1} fps, bien {bien} de {n}, propias {propias}, {} kbps, retraso {:?} ms", n as f32 / ini.elapsed().as_secs_f32(), (bytes as f32 * 0.008 / seg) as u32, retraso.get(retraso.len() / 2).zip(retraso.last()));
+            (n, bien, propias)
+        };
+        assert!(e.encender(Que::Pan, "pan-x".into()));
+        let (n, bien, propias) = ver("pantalla", (640, 360), Some([30, 120, 220]), 2.0);
+        assert!(n > 40 && bien > n * 8 / 10 && propias > 10, "{n} {bien} {propias}");
+        elige("p:2");
+        let (n, bien, _) = ver("otra sin cortar", (640, 480), Some([30, 180, 60]), 2.0);
+        assert!(n > 40 && bien > n / 2, "{n} {bien}");
+        elige("v:1");
+        let (n, bien, _) = ver("ventana de pie", (480, 700), Some([200, 60, 60]), 2.0);
+        assert!(n > 40 && bien > n / 2, "{n} {bien}");
+        elige("v:2");
+        let (n, bien, _) = ver("quieta", (640, 480), Some([230, 230, 230]), 2.0);
+        assert!((2..30).contains(&n) && bien > 1, "{n} {bien}");
+        e.clave[1].store(true, Relaxed);
+        let (n, ..) = ver("quieta y piden clave", (640, 480), None, 0.3);
+        assert!(n > 0);
+        assert!(e.activo(Que::Pan) && !e.cerrada.load(Relaxed));
+        elige("v:cerrada");
+        ver("se cierra", (640, 360), None, 1.5);
+        assert!(!e.activo(Que::Pan) && e.cerrada.load(Relaxed));
+    }
+
+    /// A mano, con una ventana propia: `PANTALLA_REAL=1 FUENTE=v:<ventana> SEG=6 cargo test real -- --ignored --nocapture`.
+    #[cfg(windows)]
+    #[test]
+    #[ignore]
+    fn real() {
+        use crate::marca;
+        let de = |k: &str, d: &str| std::env::var(k).unwrap_or(d.into());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let e = Emisor::new(Arc::new(move |s, _, c| if !s.is_empty() { drop(tx.send((c, marca::ahora()))) }));
+        e.anchura.store(960, Relaxed);
+        let fps = de("FPS", "60").parse().unwrap();
+        *e.calidad.lock().unwrap() = Calidad { ancho: 1920, alto: 1080, fps, bits: 10_000_000, fluida: true };
+        *e.elegida.lock().unwrap() = (de("FUENTE", ""), false);
+        let mut t = e.tramas.subscribe();
+        let ini = Instant::now();
+        assert!(e.encender(Que::Pan, "pan-x".into()));
+        println!("empieza en {:?}", ini.elapsed());
+        let r = Receptor::new("otro".into(), "pan-x".into(), e.clone());
+        for s in 0..de("SEG", "6").parse().unwrap() {
+            let fin = Instant::now() + Duration::from_secs(1);
+            let (mut n, mut tramas, mut bytes, mut claves, mut tams, mut retraso, mut huecos, mut antes) = (0, 0, 0, 0, vec![], vec![], vec![], None::<u32>);
+            while Instant::now() < fin {
+                while let Ok((_, b, _)) = t.try_recv() {
+                    (tramas, bytes, claves) = (tramas + 1, bytes + b.len(), claves + es_clave(&b) as u32);
+                    if !r.meter(b, true) {
+                        e.clave[1].store(true, Relaxed);
+                    }
+                }
+                while let Ok((c, en)) = rx.try_recv() {
+                    n += 1;
+                    if !tams.contains(&(c.ancho, c.alto)) {
+                        tams.push((c.ancho, c.alto));
+                    }
+                    if let Some(m) = marca::leer(&c.rgba, c.ancho as usize, c.alto as usize) {
+                        retraso.push(en.wrapping_sub(m) as f32 / 10.0);
+                    }
+                    huecos.extend(antes.replace(en).map(|a| en.wrapping_sub(a) as f32 / 10.0));
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            retraso.sort_by(f32::total_cmp);
+            huecos.sort_by(f32::total_cmp);
+            println!("{s}: {n} fps, {tramas} tramas ({claves} claves) {} kbps, {tams:?}, retraso {:?}, entre imágenes {:?}, activo {}", bytes * 8 / 1000, retraso.get(retraso.len() / 2).zip(retraso.last()), huecos.get(huecos.len() / 2).zip(huecos.last()), e.activo(Que::Pan));
+        }
+        e.apagar(Que::Pan);
+        std::thread::sleep(Duration::from_millis(300));
     }
 }

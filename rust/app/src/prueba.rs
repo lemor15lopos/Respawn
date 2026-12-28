@@ -2,6 +2,77 @@
 use crate::{estado::Accion, Bus, Datos, Menu, Ventana};
 use slint::{ComponentHandle, Image, Model};
 pub static CUADROS: std::sync::LazyLock<std::sync::Mutex<std::collections::BTreeMap<String, u32>>> = std::sync::LazyLock::new(Default::default);
+#[cfg(not(web))]
+pub use medidas::*;
+#[cfg(not(web))]
+mod medidas {
+    use std::{cell::RefCell, collections::BTreeMap, sync::{LazyLock, Mutex}, time::Instant};
+    /// Retraso de cada imagen, desde que se captura hasta que se ve, por flujo.
+    pub static RETRASOS: LazyLock<Mutex<BTreeMap<String, Vec<f32>>>> = LazyLock::new(Default::default);
+    thread_local! {
+        static PUESTAS: RefCell<BTreeMap<String, u32>> = RefCell::default();
+        static MEDIDO: RefCell<Option<(Instant, f64)>> = RefCell::default();
+    }
+
+    /// Se ha puesto una imagen en la ventana, pero aún no se ha pintado.
+    pub fn puesta(f: &str, c: &voz::Cuadro) {
+        if let Some(t) = voz::marca::leer(&c.rgba, c.ancho as usize, c.alto as usize) {
+            PUESTAS.with_borrow_mut(|p| p.insert(f.into(), t));
+        }
+    }
+    /// La ventana acaba de pintarse.
+    pub fn pintada() {
+        let ya = voz::marca::ahora();
+        for (f, t) in PUESTAS.take() {
+            RETRASOS.lock().unwrap().entry(f).or_default().push(ya.wrapping_sub(t) as f32 / 10.0);
+        }
+    }
+    /// Segundos de procesador y megas: conjunto privado, reservados y máximo reservado.
+    fn gasto() -> (f64, [f64; 3]) {
+        use windows_sys::Win32::{Foundation::FILETIME, System::{ProcessStatus::*, Threading::*}};
+        // SAFETY: estructuras locales con su tamaño; el proceso es el propio.
+        unsafe {
+            let (yo, mut t) = (GetCurrentProcess(), [FILETIME::default(); 4]);
+            let [a, b, c, d] = &mut t;
+            GetProcessTimes(yo, a, b, c, d);
+            let s = |f: &FILETIME| ((f.dwHighDateTime as u64) << 32 | f.dwLowDateTime as u64) as f64 / 1e7;
+            let mut m: PROCESS_MEMORY_COUNTERS_EX2 = std::mem::zeroed();
+            m.cb = size_of::<PROCESS_MEMORY_COUNTERS_EX2>() as u32;
+            K32GetProcessMemoryInfo(yo, (&raw mut m).cast(), m.cb);
+            let mb = |n: usize| (n as f64 / 1048576.0 * 10.0).round() / 10.0;
+            (s(&t[2]) + s(&t[3]), [mb(m.PrivateWorkingSetSize), mb(m.PrivateUsage), mb(m.PeakPagefileUsage)])
+        }
+    }
+    /// Lo medido desde la última vez: imágenes por segundo y retraso de cada vídeo, procesador (100 = un núcleo) y memoria.
+    pub fn medir() -> serde_json::Value {
+        let (cpu, mem) = gasto();
+        let (ya, antes) = (Instant::now(), MEDIDO.with_borrow_mut(|m| m.replace((Instant::now(), cpu))));
+        let seg = antes.map_or(0.0, |a| (ya - a.0).as_secs_f64()).max(0.001);
+        let r2 = |x: f64| (x * 100.0).round() / 100.0;
+        let videos: BTreeMap<String, _> = std::mem::take(&mut *RETRASOS.lock().unwrap()).into_iter().map(|(f, mut l)| {
+            l.sort_by(f32::total_cmp);
+            let en = |p: f32| l[((l.len() - 1) as f32 * p) as usize];
+            (f, serde_json::json!({"fps": r2(l.len() as f64 / seg), "mediana": en(0.5), "p95": en(0.95), "max": en(1.0)}))
+        }).collect();
+        serde_json::json!({"seg": r2(seg), "cpu": r2(antes.map_or(0.0, |a| cpu - a.1) * 100.0 / seg), "privada": mem[0], "reservada": mem[1], "maxima": mem[2], "videos": videos})
+    }
+
+    /// `RESPAWN_ESCRITORIO`: escritorio aparte donde abrir la ventana. `RESPAWN_FUERA`: dónde ponerla, sin activarla, para que no se vea.
+    pub fn preparar() {
+        use windows_sys::Win32::System::StationsAndDesktops::{CreateDesktopW, SetThreadDesktop};
+        if let Ok(n) = std::env::var("RESPAWN_ESCRITORIO") {
+            let n: Vec<u16> = n.encode_utf16().chain([0]).collect();
+            // SAFETY: la cadena acaba en cero y este hilo aún no tiene ventanas.
+            unsafe {
+                let e = CreateDesktopW(n.as_ptr(), std::ptr::null(), std::ptr::null(), 0, 0x1000_0000, std::ptr::null());
+                assert!(SetThreadDesktop(e) != 0, "no se pudo usar el escritorio de pruebas");
+            }
+        }
+        let Some((x, y)) = std::env::var("RESPAWN_FUERA").ok().and_then(|t| t.split_once(',').and_then(|(x, y)| Some((x.parse::<i32>().ok()?, y.parse::<i32>().ok()?)))) else { return };
+        use slint::winit_030::winit::{dpi::PhysicalPosition, platform::windows::WindowAttributesExtWindows};
+        let _ = slint::BackendSelector::new().backend_name("winit".into()).renderer_name("software".into()).with_winit_window_attributes_hook(move |a| a.with_active(false).with_skip_taskbar(true).with_position(PhysicalPosition::new(x, y))).select();
+    }
+}
 
 #[cfg(not(web))]
 fn mano(v: &Ventana, o: &str, x: &str) -> Option<Option<()>> {
@@ -21,6 +92,7 @@ fn mano(v: &Ventana, o: &str, x: &str) -> Option<Option<()>> {
                 let (a, b) = dos()?;
                 w.dispatch_event(WindowEvent::PointerMoved { position: LogicalPosition::new(a, b) });
             }
+            "esc" => w.dispatch_event(WindowEvent::KeyPressed { text: Key::Escape.into() }),
             "texto" | "intro" | "borra" => {
                 let teclas: Vec<SharedString> = if o == "intro" { vec![Key::Return.into()] } else if o == "borra" { vec![Key::Backspace.into()] } else { x.chars().map(Into::into).collect() };
                 for text in teclas {
@@ -43,7 +115,7 @@ fn mano(v: &Ventana, o: &str, x: &str) -> Option<Option<()>> {
         }
         Some(())
     })())
-    .filter(|_| ["clic", "raton", "texto", "intro", "borra", "talla", "foto", "salir"].contains(&o))
+    .filter(|_| ["clic", "raton", "esc", "texto", "intro", "borra", "talla", "foto", "salir"].contains(&o))
 }
 #[cfg(web)]
 fn mano(_: &Ventana, _: &str, _: &str) -> Option<Option<()>> {
@@ -112,6 +184,17 @@ pub fn orden(v: &Ventana, l: &str) -> Option<String> {
         "quitar" => d.invoke_quitar_adjunto(x.parse().ok()?),
         "corregir" => x.split_once(' ').map(|(i, t)| d.invoke_corregir(i.into(), t.into()))?,
         "cerrar-grande" => d.set_grande("".into()),
+        "grande" => {
+            let g = d.get_videos().iter().find(|y| y.nombre.starts_with(x))?;
+            d.set_grande_foto(g.foto);
+            d.set_grande_nombre(g.nombre);
+            d.set_grande_volumen(g.sonido);
+            d.set_grande(g.flujo);
+        }
+        "medir" => {
+            println!("{}", medir());
+            return Some(());
+        }
         "boton" => {
             let (t, b) = x.split_once('|')?;
             let m = d.get_mensajes().iter().filter(|m| m.texto.starts_with(t)).last()?;
@@ -174,6 +257,13 @@ pub fn orden(v: &Ventana, l: &str) -> Option<String> {
                 "borrador": d.get_borrador().as_str(), "adjuntos": d.get_adjuntos().as_str(), "grabando": d.get_grabando(), "nota": format!("{}|{:.2}|{}", d.get_nota_suena(), d.get_nota_p(), d.get_nota_t()), "duraciones": d.get_mensajes().iter().filter(|m| m.nota).map(|m| d.invoke_dura(m.ruta, 0).to_string()).collect::<Vec<_>>(),
                 "miCara": mi_cara, "extra": {"ritmo": CUADROS.lock().unwrap().clone(), "nombrado": d.get_mensajes().iter().last().is_some_and(|m| m.nombrado), "carasBot": d.get_miembros().iter().find(|m| m.texto == "RespawnIA").map(|m| cara(&d, m.cara).0), "vistas": d.get_mensajes().iter().filter(|m| !m.v_url.is_empty()).map(|m| format!("{}|{}|{}|{}", m.v_url, m.v_sitio, m.v_titulo, medida(&m.v_foto).0)).collect::<Vec<_>>(), "susurro": d.get_hay_susurro(), "destacado": d.get_destacado().as_str(), "editando": d.get_editando().as_str(), "principio": d.get_principio(), "adjuntos": d.get_lista_adjuntos().iter().map(|a| format!("{}|{}", a.nombre, medida(&a.foto).0)).collect::<Vec<_>>(), "grande": format!("{}|{}", d.get_grande(), medida(&d.get_grande_foto()).0), "botones": d.get_mensajes().iter().last().map(|m| format!("{}|{}", m.uso, m.botones.iter().map(|b| b.texto.to_string()).collect::<Vec<_>>().join(","))), "color": mia.1, "nueva": d.get_version_nueva().as_str(), "fallo": d.get_actualizar_error().as_str(), "tiempo": d.get_llamada_tiempo().as_str(), "aqui": d.get_en_llamada() && d.get_llamada_canal() == d.get_canal(), "volumen": d.get_hablantes().iter().map(|h| h.volumen).collect::<Vec<_>>(), "corona": d.get_miembros().iter().find(|m| m.corona).map(|m| m.texto.to_string()), "corte": d.get_mensajes().iter().find(|m| m.corte).map(|m| m.texto.to_string())}, "iconoServidor": d.get_servidores().iter().next().map(|s| s.cara.to_string()), "conFondo": medida(&d.get_fondo()).0 > 0, "llamada": if d.get_en_llamada() { d.get_llamada_estado().to_string() } else { String::new() }, "entrante": d.get_entrante().as_str(), "puedeLlamar": d.get_puede_llamar(),
                 "videos": d.get_videos().iter().map(|v| format!("{} {}x{}", v.nombre, video(&v).0, video(&v).1)).collect::<Vec<_>>(), "hablantes": d.get_hablantes().iter().map(|h| format!("{}{}{}{}", h.nombre, if h.unido { "+" } else { "" }, if h.habla { "!" } else { "" }, if h.mudo { "-" } else { "" })).collect::<Vec<_>>(), "sinConexion": d.get_sin_conexion()});
+            #[cfg(not(web))]
+            {
+                todo["extra"]["completa"] = v.window().is_fullscreen().into();
+            }
+            for (k, x) in [("sonidoPantalla", d.get_grande_volumen().into()), ("fuentes", serde_json::json!(d.get_fuentes().iter().map(|f| f.nombre.to_string()).collect::<Vec<_>>()))] {
+                todo["extra"][k] = x;
+            }
             for (k, x) in [("menu", serde_json::json!(menu)), ("panel", d.get_panel().as_str().into()), ("hallados", serde_json::json!(hallados)), ("previas", serde_json::json!(previas)), ("cargando", d.get_cargando_chat().into()), ("pendientes", d.get_mensajes().iter().filter(|m| m.pendiente).count().into())] {
                 todo[k] = x;
             }
