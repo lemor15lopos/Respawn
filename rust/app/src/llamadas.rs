@@ -50,6 +50,14 @@ struct Persona {
     sordo: bool,
     cam: String,
     pan: String,
+    /// Número de cambio: el anuncio de presencia puede llegar más tarde que el aviso directo.
+    n: u64,
+}
+impl Persona {
+    fn de(m: &Value) -> Self {
+        let t = |k: &str| m[k].as_str().unwrap_or_default().to_string();
+        Self { uid: t("u"), mudo: m["mudo"] == true, sordo: m["sordo"] == true, cam: t("cam"), pan: t("pan"), n: m["n"].as_u64().unwrap_or(0) }
+    }
 }
 pub struct EnLlamada {
     pub canal: String,
@@ -60,8 +68,7 @@ pub struct EnLlamada {
     ausentes: HashMap<String, Instant>,
     permitidos: HashSet<String>,
     hablan: HashSet<String>,
-    mudo: bool,
-    sordo: bool,
+    n: u64,
     dentro: bool,
     mensaje: Option<i64>,
     inicio: Option<Instant>,
@@ -72,6 +79,14 @@ pub struct EnLlamada {
     emite: [bool; 2],
     desde: Option<Instant>,
     segundos: u64,
+    /// De 1, bien, a 3, mal; 0 si aún no se sabe.
+    red: (i32, String),
+    avisado: Option<Instant>,
+}
+impl EnLlamada {
+    pub fn en_directo(&self) -> bool {
+        self.emite[1]
+    }
 }
 pub struct Entrante {
     pub id: i64,
@@ -137,6 +152,9 @@ impl App {
     pub fn en_llamada_de(&self, canal: &str) -> bool {
         self.llamada.as_ref().is_some_and(|l| l.canal == canal)
     }
+    pub fn en_mi_llamada(&self, uid: &str) -> bool {
+        self.llamada.as_ref().is_some_and(|l| l.gente.values().any(|p| p.uid == uid))
+    }
     async fn miembros_de(&self, c: &Canal) -> Res<HashSet<String>> {
         let Some(s) = &c.server_id else { return Ok(c.dm_a.iter().chain(&c.dm_b).cloned().collect()) };
         let m: Vec<Value> = self.api.leer("members", &[("server_id", &format!("eq.{s}")), ("select", "user_id")]).await?;
@@ -160,23 +178,32 @@ impl App {
         let permitidos = self.miembros_de(&c).await?;
         self.traer_perfiles(permitidos.iter().cloned()).await?;
         let v = voz::Llamada::new(uuid::Uuid::new_v4().to_string(), self.voz.clone(), pintor(&self.bus));
+        v.mudo(self.mudo);
+        v.sordo(self.sordo);
         self.ui(|d| {
             d.set_llamada_tiempo("".into());
             d.set_teatro(false);
         });
         self.llamada = Some(EnLlamada {
-            canal: canal.into(), sala: String::new(), v, gente: HashMap::new(), unidos: HashSet::new(), ausentes: HashMap::new(), permitidos, hablan: HashSet::new(), mudo: false, sordo: false, dentro: false,
-            mensaje: None, inicio: None, llamar: None, limite: Some(Instant::now() + Duration::from_secs(20)), contestando, sin_micro: false, emite: [false; 2], desde: None, segundos: u64::MAX,
+            canal: canal.into(), sala: String::new(), v, gente: HashMap::new(), unidos: HashSet::new(), ausentes: HashMap::new(), permitidos, hablan: HashSet::new(), n: 0, dentro: false,
+            mensaje: None, inicio: None, llamar: None, limite: Some(Instant::now() + Duration::from_secs(20)), contestando, sin_micro: false, emite: [false; 2], desde: None, segundos: u64::MAX, red: Default::default(), avisado: None,
         });
         sistema::en_llamada(true);
         self.unir_sala(format!("llamada:{canal}"));
         self.pintar_llamada();
         Ok(())
     }
-    fn contarme(&self) {
-        let Some(l) = &self.llamada else { return };
-        let datos = json!({"u": self.yo.id, "mudo": l.mudo, "sordo": l.sordo, "cam": l.emite[0].then(|| l.v.flujo(voz::Que::Cam)), "pan": l.emite[1].then(|| l.v.flujo(voz::Que::Pan))});
-        let _ = self.vivo.send(Orden::Anunciar { canal: l.sala.clone(), datos: Some(datos) });
+    /// La presencia va con cupo; el aviso directo llega al momento.
+    fn contarme(&mut self) {
+        let Some(l) = &mut self.llamada else { return };
+        l.n += 1;
+        let mut datos = json!({"u": self.yo.id, "mudo": self.mudo, "sordo": self.sordo, "cam": l.emite[0].then(|| l.v.flujo(voz::Que::Cam)), "pan": l.emite[1].then(|| l.v.flujo(voz::Que::Pan)), "n": l.n});
+        let _ = self.vivo.send(Orden::Anunciar { canal: l.sala.clone(), datos: Some(datos.clone()) });
+        datos["de"] = json!(l.v.ses);
+        let _ = self.vivo.send(Orden::Emitir { canal: l.sala.clone(), evento: "estado".into(), datos });
+        if l.dentro {
+            self.anunciar();
+        }
     }
     pub fn unido_a(&mut self, canal: &str) {
         let Some(l) = self.llamada.as_mut().filter(|l| l.sala == canal) else { return };
@@ -193,7 +220,10 @@ impl App {
     }
     pub async fn rechazado(&mut self, canal: &str) {
         let Some(l) = self.llamada.as_ref().filter(|l| l.sala == canal) else { return };
-        if canal.starts_with("llamada:") {
+        if l.dentro {
+            self.colgar().await;
+            self.avisar("Has salido de la llamada: ya no tienes acceso a ese canal");
+        } else if canal.starts_with("llamada:") {
             let sala = format!("llamada-abierta:{}", l.canal);
             let _ = self.vivo.send(Orden::Dejar(canal.into()));
             self.unir_sala(sala);
@@ -218,20 +248,24 @@ impl App {
         }
         let mut nuevos = false;
         for (ses, x) in entran {
-            let Some(m) = x["metas"].as_array().and_then(|m| m.last()) else { continue };
-            let uid = m["u"].as_str().unwrap_or_default();
-            if *ses == l.v.ses || uid == yo || !l.permitidos.contains(uid) {
+            let Some(p) = x["metas"].as_array().and_then(|m| m.last()).map(Persona::de) else { continue };
+            if *ses == l.v.ses || p.uid == yo || !l.permitidos.contains(&p.uid) {
                 continue;
             }
             l.ausentes.remove(ses);
-            let p = Persona { uid: uid.into(), mudo: m["mudo"] == true, sordo: m["sordo"] == true, cam: m["cam"].as_str().unwrap_or_default().into(), pan: m["pan"].as_str().unwrap_or_default().into() };
-            if l.gente.insert(ses.clone(), p).is_none() {
-                nuevos = true;
-                l.v.par(ses);
-                l.v.volumen(ses, self.guardado.volumenes.get(uid).copied().unwrap_or(100) as f32 / 100.0);
+            match l.gente.get_mut(ses) {
+                Some(a) if p.n > 0 && p.n < a.n => {}
+                Some(a) => *a = p,
+                None => {
+                    nuevos = true;
+                    l.v.par(ses);
+                    l.v.volumen(ses, self.guardado.volumenes.get(&p.uid).copied().unwrap_or(100) as f32 / 100.0);
+                    l.gente.insert(ses.clone(), p);
+                }
             }
         }
         if nuevos {
+            self.contarme();
             self.sonar("entra");
             self.contestada().await;
         }
@@ -294,6 +328,13 @@ impl App {
         let uid = datos["u"].as_str().unwrap_or_default();
         match evento {
             "adios" => self.fuera(&de).await,
+            "estado" if uid != yo && l.permitidos.contains(uid) => {
+                let p = Persona::de(&datos);
+                if let Some(a) = l.gente.get_mut(&de).filter(|a| a.uid == p.uid && a.n < p.n) {
+                    *a = p;
+                    self.pintar_llamada();
+                }
+            }
             "senal" if datos["para"] == l.v.ses.as_str() && uid != yo && l.permitidos.contains(uid) && l.gente.get(&de).is_none_or(|p| p.uid == uid) => {
                 l.v.recibir(&de, json!({"desc": datos["desc"].take(), "cand": datos["cand"].take()}))
             }
@@ -336,7 +377,7 @@ impl App {
         if m.content != LLAMANDO || !privado || !reciente || self.llamada.as_ref().is_some_and(|l| l.canal == m.channel_id) || self.entrante.is_some() {
             return;
         }
-        if self.yo.status == "ocupado" || self.guardado.silenciados.contains(&m.channel_id) || self.bloqueados.contains(&m.user_id) {
+        if self.yo.status == "ocupado" || self.callado(&m.channel_id) || self.bloqueados.contains(&m.user_id) {
             return;
         }
         self.entrante = Some(Entrante { id: m.id, canal: m.channel_id.clone(), hasta: Instant::now() + Duration::from_secs(40) });
@@ -395,18 +436,18 @@ impl App {
                 }
             }
             "mudo" | "sordo" => {
-                let Some(l) = &mut self.llamada else { return Ok(()) };
-                if a == "mudo" {
-                    l.mudo = !l.mudo;
-                    l.sordo &= l.mudo;
+                if a == "sordo" {
+                    self.sordo = !self.sordo;
+                    self.mudo = if self.sordo { self.mudo_antes = self.mudo; true } else { self.mudo_antes };
                 } else {
-                    l.sordo = !l.sordo;
-                    l.mudo = l.sordo;
+                    self.mudo = !self.mudo && !self.sordo;
+                    self.sordo = false;
                 }
-                l.v.mudo(l.mudo);
-                l.v.sordo(l.sordo);
-                let s = if l.mudo { "silenciar" } else { "activar" };
-                self.sonar(s);
+                if let Some(l) = &self.llamada {
+                    l.v.mudo(self.mudo);
+                    l.v.sordo(self.sordo);
+                }
+                self.sonar(if self.mudo { "silenciar" } else { "activar" });
                 self.contarme();
                 self.pintar_llamada();
             }
@@ -446,7 +487,7 @@ impl App {
             self.fin_entrante();
         }
         let Some(l) = &mut self.llamada else { return };
-        let idos: Vec<String> = l.ausentes.iter().filter(|(_, t)| **t < ahora).map(|(s, _)| s.clone()).collect();
+        let idos: Vec<String> = l.ausentes.iter().filter(|(s, t)| **t < ahora && !l.unidos.contains(*s)).map(|(s, _)| s.clone()).collect();
         let vencida = l.limite.is_some_and(|t| t < ahora);
         let (dentro, canal) = (l.dentro, l.canal.clone());
         if l.inicio.is_some() || !l.gente.is_empty() {
@@ -454,7 +495,18 @@ impl App {
             if s != l.segundos {
                 l.segundos = s;
                 let t = if s < 3600 { format!("{}:{:02}", s / 60, s % 60) } else { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) };
-                let _ = self.bus.ventana.upgrade_in_event_loop(move |v| v.global::<Datos>().set_llamada_tiempo(t.into()));
+                let peor = l.gente.keys().filter_map(|s| l.v.red(s)).fold(None, |a: Option<(u32, f32)>, b| Some(a.map_or(b, |a| (a.0.max(b.0), a.1.max(b.1)))));
+                l.red = peor.map_or((0, "Midiendo la conexión…".into()), |(ms, p)| {
+                    let n = if ms > 300 || p > 0.1 { 3 } else if ms > 150 || p > 0.03 { 2 } else { 1 };
+                    (n, format!("{} · {ms} ms{}", ["Buena conexión", "Conexión regular", "Mala conexión"][n as usize - 1], if p > 0.005 { format!(" · se pierde el {:.0} %", (p * 100.0).max(1.0)) } else { String::new() }))
+                });
+                let (red, ping) = l.red.clone();
+                let _ = self.bus.ventana.upgrade_in_event_loop(move |v| {
+                    let d = v.global::<Datos>();
+                    d.set_llamada_tiempo(t.into());
+                    d.set_llamada_red(red);
+                    d.set_llamada_ping(ping.into());
+                });
             }
         }
         let niveles = l.v.niveles();
@@ -468,6 +520,10 @@ impl App {
         cambia |= cuenta;
         l.hablan = hablan;
         let avisa = sin_micro && !l.sin_micro;
+        let hablando = l.v.habla_mudo() && self.mudo && l.avisado.is_none_or(|t| t.elapsed() > Duration::from_secs(60));
+        if hablando {
+            l.avisado = Some(ahora);
+        }
         l.sin_micro = sin_micro;
         let llama = l.llamar.is_some_and(|t| t < ahora);
         if llama {
@@ -478,6 +534,9 @@ impl App {
         }
         if avisa {
             self.avisar("Sin micrófono: entras solo para escuchar");
+        }
+        if hablando {
+            self.avisar("Tienes el micrófono silenciado: no te oye nadie");
         }
         for s in idos {
             self.fuera(&s).await;
@@ -508,8 +567,11 @@ impl App {
         }
     }
     pub fn pintar_llamada(&self) {
+        let (mudo, sordo) = (self.mudo, self.sordo);
         let Some(l) = &self.llamada else {
-            return self.ui(|d| {
+            return self.ui(move |d| {
+                d.set_mudo(mudo);
+                d.set_sordo(sordo);
                 d.set_en_llamada(false);
                 d.set_teatro(false);
                 d.set_llamada_canal("".into());
@@ -522,7 +584,7 @@ impl App {
             let p = self.perfiles.get(uid).cloned().unwrap_or_default();
             Hablante { id: uid.into(), nombre: p.nombre().into(), letra: letra(p.nombre()).into(), color: color(&p.color), cara: p.cara().into(), marco: p.frame.as_str().into(), mudo, sordo, habla: !mudo && l.hablan.contains(ses), unido, volumen: if ses.is_empty() { -1 } else { self.guardado.volumenes.get(uid).copied().unwrap_or(100) as i32 } }
         };
-        let mut g = vec![uno("", &self.yo.id, l.mudo || l.sin_micro, l.sordo, l.dentro)];
+        let mut g = vec![uno("", &self.yo.id, mudo || l.sin_micro, sordo, l.dentro)];
         let mut otros: Vec<_> = l.gente.iter().collect();
         otros.sort_by(|a, b| a.0.cmp(b.0));
         g.extend(otros.into_iter().map(|(s, p)| uno(s, &p.uid, p.mudo, p.sordo, l.unidos.contains(s))));
@@ -546,9 +608,14 @@ impl App {
         let emite = l.emite;
         let titulo = self.canales.get(&l.canal).map(|c| self.titulo(c)).unwrap_or_default();
         let estado = if !l.dentro { "Conectando…" } else if l.mensaje.is_some() && l.inicio.is_none() { "Llamando…" } else if l.gente.is_empty() && l.desde.is_none() { "Esperando a alguien" } else { "En llamada" };
-        let (mudo, sordo, canal) = (l.mudo, l.sordo, l.canal.clone());
+        let canal = l.canal.clone();
+        let sitio = match self.canales.get(&l.canal).and_then(|c| c.server_id.as_ref()).and_then(|s| self.servidores.iter().find(|x| x.id == *s)) {
+            Some(s) => format!("{titulo} · {}", s.name),
+            None => titulo.clone(),
+        };
         self.ui(move |d: &Datos| {
             poner_hablantes(d, g);
+            d.set_llamada_sitio(sitio.into());
             d.set_llamada_canal(canal.into());
             d.set_llamada_titulo(titulo.into());
             d.set_llamada_estado(estado.into());

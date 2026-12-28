@@ -1,17 +1,19 @@
-import { Palette, ScrollView } from "std-widgets.slint";
+import { ListView, Palette, ScrollView } from "std-widgets.slint";
 import "fuentes/onest-400.ttf";
 import "fuentes/onest-500.ttf";
 import "fuentes/onest-600.ttf";
 import "fuentes/onest-700.ttf";
 
-export struct Servidor { id: string, nombre: string, siglas: string, cara: string, nuevos: int, activo: bool }
-export struct Fila { tipo: string, id: string, texto: string, detalle: string, icono: string, color: color, cara: string, marco: string, nuevos: int, activo: bool, viva: bool, extra: string, solicitud: string, corona: bool, estado: string }
+export struct Servidor { id: string, nombre: string, siglas: string, cara: string, nuevos: int, activo: bool, sin-leer: bool }
+export struct Fila { tipo: string, id: string, texto: string, detalle: string, icono: string, color: color, cara: string, marco: string, nuevos: int, activo: bool, viva: bool, extra: string, solicitud: string, corona: bool, estado: string, mudo: bool, sordo: bool, directo: bool, apagada: bool, previa: string, cuando: string, sin-leer: bool }
+export struct Cosa { id: string, texto: string, detalle: string, icono: string, tono: color, peligro: bool, corte: bool, marcada: bool, fija: bool }
+export struct Hallado { id: string, autor: string, letra: string, color: color, cara: string, cuando: string, donde: string, texto: string }
 export struct Hueco { width: float, height: float }
 export struct Chip { emoji: string, n: int, mia: bool }
 export struct BotonBot { id: string, texto: string, color: string, apagado: bool }
 export struct Grupo { titulo: string, l: [string] }
 export struct Adjunto { nombre: string, peso: string, foto: image }
-export struct Mensaje { id: string, autor: string, letra: string, color: color, hora: string, texto: string, cita: string, dia: string, reacciones: [Chip], botones: [BotonBot], gif: string, uso: string, cita-id: string, autor-id: string, mio: bool, corte: bool, tapado: bool, crudo: string, seguido: bool, nombrado: bool, fijado: bool, bot: bool, cara: string, marco: string, nota: bool, ruta: string, archivo: string, foto: image, v-url: string, v-sitio: string, v-titulo: string, v-texto: string, v-foto: image, rico: styled-text, visto: styled-text, oculto: bool, enorme: bool }
+export struct Mensaje { id: string, autor: string, letra: string, color: color, hora: string, texto: string, cita: string, dia: string, reacciones: [Chip], botones: [BotonBot], gif: string, uso: string, cita-id: string, autor-id: string, mio: bool, corte: bool, tapado: bool, crudo: string, seguido: bool, nombrado: bool, fijado: bool, bot: bool, cara: string, marco: string, nota: bool, ruta: string, archivo: string, foto: image, v-url: string, v-sitio: string, v-titulo: string, v-texto: string, v-foto: image, rico: styled-text, visto: styled-text, oculto: bool, enorme: bool, pendiente: bool }
 export struct Video { flujo: string, nombre: string, foto: image }
 export struct Hablante { id: string, nombre: string, letra: string, color: color, cara: string, marco: string, mudo: bool, sordo: bool, habla: bool, unido: bool, volumen: int }
 export struct Campo { tipo: string, id: string, texto: string, valor: string, marcado: bool, opciones: [string], indice: int }
@@ -138,6 +140,76 @@ export global Datos {
     callback campo-texto(int, string);
     callback campo-marcado(int, bool);
     callback campo-indice(int, int);
+    in property <[string]> rapidas;
+    pure callback emoji-fila(string, int) -> int;
+    pure callback emoji-nombre(string) -> string;
+    in property <int> llamada-red;
+    in property <string> llamada-ping;
+    in property <string> llamada-sitio;
+    in-out property <string> panel;
+    in property <[Hallado]> hallados;
+    in property <string> hallado-nota;
+    in-out property <bool> hallar-todo;
+    in-out property <string> hallar;
+    in property <bool> cargando-chat;
+    in-out property <bool> antepone;
+}
+
+export global Pista {
+    in-out property <string> texto;
+    in-out property <string> espera;
+    out property <length> x;
+    out property <length> y;
+    out property <int> lado;
+    public function pon(t: string, p: Point, w: length, h: length, de-lado: bool) {
+        if T.movil || t == "" { return; }
+        self.lado = de-lado ? 1 : p.y < 64px ? 2 : 0;
+        self.x = de-lado ? p.x + w : p.x + w / 2;
+        self.y = de-lado ? p.y + h / 2 : self.lado == 2 ? p.y + h : p.y;
+        self.espera = t;
+        if self.texto != "" { self.texto = t; }
+    }
+    public function quita(t: string) { if self.espera == t { self.espera = ""; self.texto = ""; } }
+}
+
+export global Menu {
+    in-out property <bool> abierto;
+    out property <length> x;
+    out property <length> y;
+    in property <string> titulo;
+    in property <[Cosa]> l;
+    in property <[string]> emojis;
+    in property <string> mensaje;
+    in property <string> uid;
+    in property <int> volumen: -1;
+    callback pide(string, string);
+    public function en(tipo: string, id: string, p: Point, mx: length, my: length) {
+        Pista.espera = "";
+        Pista.texto = "";
+        self.x = p.x + mx;
+        self.y = p.y + my;
+        self.pide(tipo, id);
+    }
+}
+
+global Teclas {
+    /// Los atajos valen igual se esté escribiendo o no.
+    public function usa(e: KeyEvent) -> bool {
+        if e.text == Key.Escape && Menu.abierto { Menu.abierto = false; return true; }
+        if e.modifiers.control && e.modifiers.shift && e.text.to-lowercase() == "m" { Datos.llamada("mudo"); return true; }
+        if e.modifiers.control && e.modifiers.shift && e.text.to-lowercase() == "d" { Datos.llamada("sordo"); return true; }
+        if e.modifiers.control && e.modifiers.alt && e.text == Key.UpArrow { Datos.pulsar("servidor-vecino:-1"); return true; }
+        if e.modifiers.control && e.modifiers.alt && e.text == Key.DownArrow { Datos.pulsar("servidor-vecino:1"); return true; }
+        if e.modifiers.alt && e.text == Key.UpArrow { Datos.pulsar(e.modifiers.shift ? "vecino:-1:nuevo" : "vecino:-1"); return true; }
+        if e.modifiers.alt && e.text == Key.DownArrow { Datos.pulsar(e.modifiers.shift ? "vecino:1:nuevo" : "vecino:1"); return true; }
+        if e.modifiers.control && !e.modifiers.alt && !e.modifiers.shift {
+            if e.text == "k" { Datos.pulsar("abrir:ir"); return true; }
+            if e.text == "f" && Datos.canal != "" { Datos.pulsar("abrir:chat"); return true; }
+            if e.text == "," { Datos.pulsar("abrir:yo"); return true; }
+            if e.text == "/" { Datos.pulsar("abrir:atajos"); return true; }
+        }
+        return false;
+    }
 }
 
 export global T {
@@ -179,6 +251,42 @@ global Iconos {
         if n == "invitar" { return @image-url("iconos/invitar.svg"); }
         if n == "registro" { return @image-url("iconos/registro.svg"); }
         if n == "categoria" { return @image-url("iconos/plegar.svg"); }
+        if n == "chat" { return @image-url("iconos/chat.svg"); }
+        if n == "telefono" { return @image-url("iconos/telefono.svg"); }
+        if n == "responder" { return @image-url("iconos/responder.svg"); }
+        if n == "copiar" { return @image-url("iconos/copiar.svg"); }
+        if n == "editar" { return @image-url("iconos/editar.svg"); }
+        if n == "borrar" { return @image-url("iconos/borrar.svg"); }
+        if n == "fijar" { return @image-url("iconos/fijar.svg"); }
+        if n == "bajar" { return @image-url("iconos/bajar.svg"); }
+        if n == "cara" { return @image-url("iconos/cara.svg"); }
+        if n == "reaccion" { return @image-url("iconos/reaccion.svg"); }
+        if n == "campana" { return @image-url("iconos/campana.svg"); }
+        if n == "silencio" { return @image-url("iconos/silencio.svg"); }
+        if n == "salir" { return @image-url("iconos/salir.svg"); }
+        if n == "cerrar" { return @image-url("iconos/cerrar.svg"); }
+        if n == "si" { return @image-url("iconos/si.svg"); }
+        if n == "prohibido" { return @image-url("iconos/prohibido.svg"); }
+        if n == "escudo" { return @image-url("iconos/escudo.svg"); }
+        if n == "enlace" { return @image-url("iconos/enlace.svg"); }
+        if n == "leido" { return @image-url("iconos/leido.svg"); }
+        if n == "persona" { return @image-url("iconos/persona.svg"); }
+        if n == "arroba" { return @image-url("iconos/arroba.svg"); }
+        if n == "reloj" { return @image-url("iconos/reloj.svg"); }
+        if n == "frase" { return @image-url("iconos/frase.svg"); }
+        if n == "juego" { return @image-url("iconos/juego.svg"); }
+        if n == "teclado" { return @image-url("iconos/teclado.svg"); }
+        if n == "derecha" { return @image-url("iconos/derecha.svg"); }
+        if n == "izquierda" { return @image-url("iconos/izquierda.svg"); }
+        if n == "arriba" { return @image-url("iconos/arriba.svg"); }
+        if n == "abajo" { return @image-url("iconos/abajo.svg"); }
+        if n == "micro" { return @image-url("iconos/micro.svg"); }
+        if n == "micro-no" { return @image-url("iconos/micro-no.svg"); }
+        if n == "cascos" { return @image-url("iconos/cascos.svg"); }
+        if n == "cascos-no" { return @image-url("iconos/cascos-no.svg"); }
+        if n == "pantalla" { return @image-url("iconos/pantalla.svg"); }
+        if n == "ventana" { return @image-url("iconos/ventana.svg"); }
+        if n == "estrella" { return @image-url("iconos/estrella.svg"); }
         return @image-url("iconos/almohadilla.svg");
     }
 }
@@ -253,6 +361,8 @@ component BotonIcono inherits Rectangle {
     in property <color> tono: T.suave;
     in property <length> lado: 20px;
     callback pulsado;
+    property <bool> dentro: ta.has-hover;
+    changed dentro => { if self.dentro { Pista.pon(root.nombre, root.absolute-position, root.width, root.height, false); } else { Pista.quita(root.nombre); } }
     width: 36px;
     height: 36px;
     border-radius: T.chico;
@@ -947,49 +1057,84 @@ component FilaLista inherits Rectangle {
     in property <Fila> f;
     callback pulsado;
     property <bool> voz: f.detalle == "Hablando";
-    height: f.tipo == "titulo" ? 38px : root.voz ? 34px : f.tipo == "persona" ? 52px : 38px;
+    property <bool> gente: f.tipo == "persona" && !root.voz;
+    property <string> debajo: f.detalle != "" ? f.detalle : f.previa;
+    property <bool> largo;
+    property <bool> sobre-mas;
+    height: f.tipo == "titulo" ? 38px : root.voz ? 32px : root.gente ? 52px : 38px;
     border-radius: T.chico;
     background: f.activo ? T.acento.transparentize(76%) : ta.has-hover && f.tipo != "titulo" ? T.pasar : transparent;
     accessible-role: button;
     accessible-label: f.texto;
     accessible-action-default => { root.pulsado(); }
-    ta := TouchArea { mouse-cursor: f.tipo == "titulo" && f.icono == "" ? default : pointer; clicked => { root.pulsado(); } }
-    if f.tipo == "titulo" && f.icono != "": Image { x: 5px; y: parent.height - 21px; width: 12px; height: 12px; source: f.icono == "cerrada" ? @image-url("iconos/derecha.svg") : @image-url("iconos/plegar.svg"); colorize: T.suave; }
-    if f.tipo == "titulo": Text { x: f.icono == "" ? 8px : 22px; y: parent.height - self.height - 6px; width: parent.width - 16px; text: f.texto; color: T.suave; font-size: 12px; font-weight: 600; overflow: elide; }
+    ta := TouchArea {
+        mouse-cursor: f.tipo == "titulo" && f.icono == "" ? default : pointer;
+        clicked => { if root.largo { root.largo = false; } else { root.pulsado(); } }
+        pointer-event(e) => {
+            if e.kind == PointerEventKind.down { root.largo = false; }
+            if e.kind == PointerEventKind.down && e.button == PointerEventButton.right && f.id != "" { Menu.en(f.tipo, f.id, self.absolute-position, self.mouse-x, self.mouse-y); }
+        }
+    }
+    Timer { interval: 450ms; running: T.movil && ta.pressed && !root.largo && f.id != ""; triggered => { root.largo = true; Menu.en(f.tipo, f.id, ta.absolute-position, 0px, 0px); } }
+    if f.tipo == "titulo" && f.icono != "": Image { x: 5px; y: parent.height - 21px; width: 12px; height: 12px; source: f.icono == "cerrada" ? @image-url("iconos/derecha.svg") : @image-url("iconos/plegar.svg"); colorize: ta.has-hover ? T.texto : T.suave; }
+    if f.tipo == "titulo": Text { x: f.icono == "" ? 8px : 22px; y: parent.height - self.height - 6px; width: parent.width - 16px; text: f.texto; color: ta.has-hover && f.icono != "" ? T.texto : T.suave; font-size: 12px; font-weight: 600; overflow: elide; }
     if root.voz: Rectangle { x: 18px; y: 4px; width: 2px; height: parent.height - 8px; background: T.vivo.transparentize(40%); }
+    if f.tipo == "canal" && f.sin-leer && !f.activo: Rectangle { x: -11px; width: 4px; height: 8px; border-top-right-radius: 4px; border-bottom-right-radius: 4px; background: T.texto; }
     if f.tipo != "titulo": HorizontalLayout {
-        padding-left: root.voz ? 32px : f.tipo == "persona" ? 8px : 10px;
+        padding-left: root.voz ? 32px : root.gente ? 8px : 10px;
         padding-right: 8px;
-        spacing: f.tipo == "persona" ? 11px : 9px;
-        opacity: f.tipo == "persona" && !f.viva && !root.voz && !ta.has-hover ? 0.5 : 1;
-        if f.tipo == "persona": VerticalLayout { alignment: center; Cara { width: root.voz ? 24px : 36px; letra: f.icono; tono: f.color; ruta: f.cara; marco: root.voz ? "" : f.marco; estado: root.voz ? "" : f.viva ? f.estado : "no"; } }
+        spacing: root.gente ? 11px : 9px;
+        opacity: f.apagada && !f.activo && !ta.has-hover ? 0.5 : 1;
+        if f.tipo == "persona": VerticalLayout { alignment: center; Cara { width: root.voz ? 22px : 36px; letra: f.icono; tono: f.color; ruta: f.cara; marco: root.voz ? "" : f.marco; estado: root.voz ? "" : f.viva ? f.estado : "no"; } }
         if f.tipo == "canal": VerticalLayout { alignment: center; Image { source: Iconos.de(f.icono); colorize: f.activo ? T.verde : T.suave; width: 18px; height: 18px; } }
         VerticalLayout {
             alignment: center;
+            spacing: 1px;
             horizontal-stretch: 1;
-            Text { text: f.texto + (f.corona ? " 👑" : ""); color: f.tipo == "persona" ? f.color : f.activo || f.nuevos > 0 || ta.has-hover ? T.texto : T.suave; font-size: root.voz ? 13px : 15px; font-weight: f.nuevos > 0 ? 700 : 500; overflow: elide; }
-            if f.detalle != "" && !root.voz: Text { text: f.detalle; color: T.suave; font-size: 12px; overflow: elide; }
+            HorizontalLayout {
+                spacing: 6px;
+                Text { text: f.texto + (f.corona ? " 👑" : ""); color: f.tipo == "persona" ? f.color : f.activo || f.nuevos > 0 || f.sin-leer || ta.has-hover ? T.texto : T.suave; font-size: root.voz ? 13px : 15px; font-weight: f.nuevos > 0 || f.sin-leer ? 700 : 500; overflow: elide; horizontal-stretch: 1; vertical-alignment: center; }
+                if f.cuando != "" && root.gente: Text { text: f.cuando; color: f.nuevos > 0 ? T.texto : T.suave; font-size: 11px; vertical-alignment: center; }
+            }
+            if root.debajo != "" && !root.voz: Text { text: root.debajo; color: f.nuevos > 0 && f.detalle == "" ? T.texto : T.suave; font-size: 12.5px; overflow: elide; }
         }
+        if f.directo: VerticalLayout { alignment: center; Rectangle { width: 42px; height: 16px; border-radius: 5px; background: T.rojo; Text { text: "EN VIVO"; color: white; font-size: 8.5px; font-weight: 700; } } }
+        if f.mudo: VerticalLayout { alignment: center; Image { width: 14px; height: 14px; source: @image-url("iconos/micro-no.svg"); colorize: T.suave; } }
+        if f.sordo: VerticalLayout { alignment: center; Image { width: 14px; height: 14px; source: @image-url("iconos/cascos-no.svg"); colorize: T.suave; } }
         if f.nuevos > 0: VerticalLayout { alignment: center; Globo { n: f.nuevos; } }
         if f.extra == "mia": VerticalLayout { alignment: center; BotonIcono { width: 32px; height: 32px; nombre: "Aceptar"; tono: T.vivo; dibujo: @image-url("iconos/si.svg"); pulsado => { Datos.pulsar("aceptar:" + f.solicitud); } } }
         if f.solicitud != "": VerticalLayout { alignment: center; BotonIcono { width: 32px; height: 32px; nombre: f.extra == "mia" ? "Rechazar" : "Cancelar solicitud"; dibujo: @image-url("iconos/cerrar.svg"); pulsado => { Datos.pulsar("quitar:" + f.solicitud); } } }
+        if f.tipo == "canal" && f.id != "nuevo" && f.nuevos == 0 && (ta.has-hover || root.sobre-mas || f.activo) && !T.movil: VerticalLayout {
+            alignment: center;
+            Image {
+                width: 18px;
+                height: 18px;
+                source: @image-url("iconos/puntos.svg");
+                colorize: mas.has-hover ? T.texto : T.suave;
+                property <bool> dentro: mas.has-hover;
+                changed dentro => { root.sobre-mas = self.dentro; }
+                mas := TouchArea { mouse-cursor: pointer; clicked => { Menu.en("canal", f.id, self.absolute-position, 0px, 22px); } }
+            }
+        }
     }
 }
 
 component Accion inherits Rectangle {
     in property <image> dibujo;
+    in property <string> letra;
     in property <string> nombre;
     out property <bool> dentro: a.has-hover;
     callback pulsado();
     callback encima();
-    changed dentro => { root.encima(); }
-    width: 34px;
+    changed dentro => { root.encima(); if self.dentro { Pista.pon(root.nombre, root.absolute-position, root.width, root.height, false); } else { Pista.quita(root.nombre); } }
+    width: 32px;
     border-radius: T.chico - 2px;
     background: a.has-hover ? T.pasar : transparent;
     accessible-role: button;
     accessible-label: root.nombre;
     accessible-action-default => { root.pulsado(); }
-    Image { source: root.dibujo; colorize: a.has-hover ? T.texto : T.suave; width: 17px; height: 17px; }
+    if root.letra == "": Image { source: root.dibujo; colorize: a.has-hover ? T.texto : T.suave; width: 17px; height: 17px; }
+    if root.letra != "": Text { text: root.letra; color: T.texto; font-size: a.has-hover ? 18px : 16px; }
     a := TouchArea { mouse-cursor: pointer; clicked => { root.pulsado(); } }
 }
 
@@ -998,17 +1143,33 @@ component VistaMensaje inherits Rectangle {
     in property <length> ancho;
     property <bool> tocado;
     property <bool> visto;
+    property <bool> con-menu: Menu.abierto && Menu.mensaje == m.id;
     property <bool> editando: Datos.editando != "" && Datos.editando == m.id;
     callback llegar();
     property <string> nuevo-texto;
     changed editando => { root.nuevo-texto = m.crudo; }
-    background: Datos.destacado == m.id ? T.acento.transparentize(70%) : ta.has-hover || acciones.encima ? T.pasar : transparent;
-    animate background { duration: 250ms; }
+    background: Datos.destacado == m.id ? T.acento.transparentize(70%) : ta.has-hover || acciones.encima || root.con-menu ? T.pasar : transparent;
+    animate background { duration: Datos.destacado == m.id ? 250ms : 0ms; }
     Timer { interval: 80ms; running: Datos.salto != "" && Datos.salto == m.id; triggered => { root.llegar(); } }
     if m.corte: Rectangle { y: 0; height: 2px; background: T.rojo; }
     if m.corte: Rectangle { x: parent.width - 74px; y: 0; width: 58px; height: 18px; border-bottom-left-radius: 6px; border-bottom-right-radius: 6px; background: T.rojo; Text { text: "Nuevos"; color: white; font-size: 11px; font-weight: 700; } }
     if m.nombrado: Rectangle { background: @linear-gradient(90deg, T.acento.transparentize(74%), T.acento.transparentize(100%) 85%); }
-    ta := TouchArea { mouse-cursor: m.tapado ? pointer : default; pointer-event(e) => { if e.kind == PointerEventKind.down && e.button == PointerEventButton.right { Datos.mensaje("menu", m.id); } } clicked => { if m.tapado { Datos.mensaje("destapar", m.id); } if m.oculto { root.visto = !root.visto; } root.tocado = T.movil && !root.tocado; } }
+    property <bool> largo;
+    function menu(p: Point, x: length, y: length) { if !m.pendiente && !m.tapado { root.tocado = false; Menu.en("mensaje", m.id, p, x, y); } }
+    opacity: m.pendiente ? 0.5 : 1;
+    ta := TouchArea {
+        mouse-cursor: m.tapado ? pointer : default;
+        pointer-event(e) => {
+            if e.kind == PointerEventKind.down { root.largo = false; }
+            if e.kind == PointerEventKind.down && e.button == PointerEventButton.right { root.menu(self.absolute-position, self.mouse-x, self.mouse-y); }
+        }
+        clicked => {
+            if root.largo { root.largo = false; return; }
+            if m.tapado { Datos.mensaje("destapar", m.id); }
+            if m.oculto { root.visto = !root.visto; }
+        }
+    }
+    Timer { interval: 420ms; running: T.movil && ta.pressed && !root.largo; triggered => { root.largo = true; root.menu(ta.absolute-position, 0px, 0px); } }
     VerticalLayout {
         padding-left: T.movil ? 12px : 20px;
         padding-right: T.movil ? 12px : 20px;
@@ -1034,7 +1195,7 @@ component VistaMensaje inherits Rectangle {
                 alignment: start;
                 width: T.compacto ? 26px : 40px;
                 padding-top: 2px;
-                if !m.seguido: Cara { width: T.compacto ? 24px : 40px; letra: m.letra; tono: m.color; ruta: m.cara; marco: m.marco; TouchArea { mouse-cursor: pointer; clicked => { Datos.fila("miembro", m.autor-id); } } }
+                if !m.seguido: Cara { width: T.compacto ? 24px : 40px; letra: m.letra; tono: m.color; ruta: m.cara; marco: m.marco; TouchArea { mouse-cursor: pointer; clicked => { Datos.fila("miembro", m.autor-id); } pointer-event(e) => { if e.kind == PointerEventKind.down && e.button == PointerEventButton.right { Menu.en("persona", m.autor-id, self.absolute-position, self.mouse-x, self.mouse-y); } } } }
                 if m.seguido: Text { text: ta.has-hover && !T.compacto ? m.hora : ""; color: T.suave; font-size: 11px; horizontal-alignment: right; }
             }
             VerticalLayout {
@@ -1043,7 +1204,7 @@ component VistaMensaje inherits Rectangle {
                 if !m.seguido: HorizontalLayout {
                     alignment: start;
                     spacing: 8px;
-                    Text { text: m.autor; color: m.color; font-weight: 700; font-size: 15px; vertical-alignment: center; TouchArea { mouse-cursor: pointer; clicked => { Datos.fila("miembro", m.autor-id); } } }
+                    Text { text: m.autor; color: m.color; font-weight: 700; font-size: 15px; vertical-alignment: center; TouchArea { mouse-cursor: pointer; clicked => { Datos.fila("miembro", m.autor-id); } pointer-event(e) => { if e.kind == PointerEventKind.down && e.button == PointerEventButton.right { Menu.en("persona", m.autor-id, self.absolute-position, self.mouse-x, self.mouse-y); } } } }
                     if m.bot: VerticalLayout { alignment: center; Rectangle { width: 34px; height: 17px; border-radius: 5px; background: T.acento; Text { text: "BOT"; color: white; font-size: 10px; font-weight: 700; } } }
                     Text { text: m.hora; color: T.suave; font-size: 12px; vertical-alignment: center; }
                     if m.fijado: VerticalLayout { alignment: center; Image { source: @image-url("iconos/fijar.svg"); colorize: T.verde; width: 14px; height: 14px; } }
@@ -1098,7 +1259,7 @@ component VistaMensaje inherits Rectangle {
                         border-radius: T.radio * 1px;
                         clip: true;
                         Image { width: 100%; height: 100%; source: m.gif == "" ? m.foto : Datos.animada(m.gif, m.foto, Datos.version); image-fit: contain; accessible-label: m.archivo; }
-                        TouchArea { mouse-cursor: pointer; clicked => { Datos.mensaje("ampliar", m.id); } }
+                        TouchArea { mouse-cursor: pointer; clicked => { Datos.mensaje("ampliar", m.id); } pointer-event(e) => { if e.kind == PointerEventKind.down && e.button == PointerEventButton.right { root.menu(self.absolute-position, self.mouse-x, self.mouse-y); } } }
                     }
                 }
                 if m.v-url != "": HorizontalLayout {
@@ -1203,9 +1364,9 @@ component VistaMensaje inherits Rectangle {
     acciones := Rectangle {
         property <bool> sobre;
         out property <bool> encima: self.sobre || at.has-hover;
-        visible: (T.movil ? root.tocado : ta.has-hover || self.encima) && !root.editando;
+        visible: (T.movil ? root.tocado : ta.has-hover || self.encima || root.con-menu) && !root.editando && !m.pendiente && !m.tapado;
         x: parent.width - self.width - 20px;
-        y: m.seguido ? -8px : 4px;
+        y: m.seguido ? -12px : 2px;
         width: af.preferred-width;
         height: 34px;
         background: T.ventana;
@@ -1215,12 +1376,12 @@ component VistaMensaje inherits Rectangle {
         at := TouchArea { }
         af := HorizontalLayout {
             padding: 2px;
-            if true: Accion { dibujo: @image-url("iconos/reaccion.svg"); nombre: "Reaccionar"; encima => { acciones.sobre = self.dentro; } pulsado => { root.tocado = false; Datos.reaccionando = m.id; } }
+            for e in Datos.rapidas: Accion { letra: e; nombre: "Reaccionar con " + e; encima => { acciones.sobre = self.dentro; } pulsado => { Datos.pulsar("reaccion:" + m.id + ":" + e); } }
+            if Datos.rapidas.length > 0: Rectangle { width: 7px; Rectangle { width: 1px; height: 18px; background: T.linea; } }
+            if true: Accion { dibujo: @image-url("iconos/reaccion.svg"); nombre: "Otra reacción"; encima => { acciones.sobre = self.dentro; } pulsado => { root.tocado = false; Datos.reaccionando = m.id; } }
             if Datos.puede-escribir: Accion { dibujo: @image-url("iconos/responder.svg"); nombre: "Responder"; encima => { acciones.sobre = self.dentro; } pulsado => { root.tocado = false; Datos.mensaje("responder", m.id); } }
-            if m.crudo != "": Accion { dibujo: @image-url("iconos/copiar.svg"); nombre: "Copiar texto"; encima => { acciones.sobre = self.dentro; } pulsado => { root.tocado = false; Datos.pulsar("copiar:" + m.id); } }
-            if Datos.modera: Accion { dibujo: @image-url("iconos/fijar.svg"); nombre: "Fijar o quitar de fijados"; encima => { acciones.sobre = self.dentro; } pulsado => { root.tocado = false; Datos.pulsar("fijar:" + m.id); } }
             if m.mio && Datos.puede-escribir: Accion { dibujo: @image-url("iconos/editar.svg"); nombre: "Editar"; encima => { acciones.sobre = self.dentro; } pulsado => { root.tocado = false; Datos.editando = m.id; } }
-            if m.mio || Datos.modera: Accion { dibujo: @image-url("iconos/borrar.svg"); nombre: "Borrar"; encima => { acciones.sobre = self.dentro; } pulsado => { root.tocado = false; Datos.pulsar("confirmar:borrar:" + m.id); } }
+            if true: Accion { dibujo: @image-url("iconos/puntos.svg"); nombre: "Más"; encima => { acciones.sobre = self.dentro; } pulsado => { root.menu(self.absolute-position, 0px, 34px); } }
         }
     }
 }
@@ -1229,10 +1390,12 @@ component Emojis inherits Rectangle {
     callback elegido(string);
     callback cerrar();
     in property <length> parent-ancho;
-    property <int> columnas: max(1, floor((root.width - 24px) / 43px));
-    property <[Grupo]> grupos: Datos.emojis(fi.text, 0);
-    width: min(372px, root.parent-ancho);
-    height: 350px;
+    property <int> columnas: max(1, floor((root.width - 24px) / 42px));
+    property <[Grupo]> filas: Datos.emojis(fi.text, root.columnas);
+    property <string> sobre;
+    property <string> actual;
+    width: min(376px, root.parent-ancho);
+    height: 400px;
     background: T.ventana;
     border-radius: T.radio * 1px;
     border-width: 1px;
@@ -1247,33 +1410,58 @@ component Emojis inherits Rectangle {
         y: 10px;
         width: parent.width - 20px;
         pista: "Buscar emoji";
-        accepted => { if root.grupos.length > 0 && root.grupos[0].l.length > 0 { root.elegido(root.grupos[0].l[0]); } }
+        accepted => { if root.filas.length > 1 && root.filas[1].l.length > 0 { root.elegido(root.filas[1].l[0]); } }
         tecla(t) => { if t == Key.Escape { root.cerrar(); return true; } return false; }
     }
-    ScrollView {
+    HorizontalLayout {
         x: 8px;
-        y: 56px;
+        y: 55px;
+        width: parent.width - 16px;
+        height: 36px;
+        for g in [{ e: "🕘", t: "Recientes" }, { e: "😀", t: "Caras" }, { e: "👋", t: "Gente y gestos" }, { e: "🐻", t: "Animales y naturaleza" }, { e: "🍔", t: "Comida" }, { e: "🚗", t: "Viajes y lugares" }, { e: "⚽", t: "Juegos y actividades" }, { e: "💡", t: "Objetos" }, { e: "❤️", t: "Símbolos" }]: Rectangle {
+            horizontal-stretch: 1;
+            border-radius: T.chico;
+            background: tg.has-hover ? T.pasar : transparent;
+            property <bool> dentro: tg.has-hover;
+            changed dentro => { if self.dentro { Pista.pon(g.t, self.absolute-position, self.width, self.height, false); } else { Pista.quita(g.t); } }
+            accessible-role: tab;
+            accessible-label: g.t;
+            Text { text: g.e; font-size: 18px; opacity: tg.has-hover ? 1 : 0.65; }
+            tg := TouchArea { mouse-cursor: pointer; clicked => { fi.text = ""; lv.content-y = max(lv.visible-height - lv.content-height, -40px * Datos.emoji-fila(g.t, root.columnas)); } }
+        }
+    }
+    Rectangle { y: 92px; height: 1px; background: T.linea; }
+    if root.filas.length == 0: Text { y: 170px; text: "Ningún emoji se llama así"; color: T.suave; font-size: 14px; }
+    lv := ListView {
+        x: 9px;
+        y: 95px;
         width: parent.width - 12px;
-        height: parent.height - 62px;
-        VerticalLayout {
-            alignment: start;
-            for g in root.grupos: VerticalLayout {
-                Text { text: g.titulo; color: T.suave; font-size: 12px; font-weight: 600; height: 26px; vertical-alignment: center; }
-                Rectangle {
-                    height: ceil(g.l.length / root.columnas) * 43px;
-                    for e[i] in g.l: Rectangle {
-                        x: mod(i, root.columnas) * 43px;
-                        y: floor(i / root.columnas) * 43px;
-                        width: 41px;
-                        height: 41px;
-                        border-radius: T.chico;
-                        background: t.has-hover ? T.pasar : transparent;
-                        Text { text: e; font-size: 24px; }
-                        t := TouchArea { mouse-cursor: pointer; clicked => { root.elegido(e); } }
-                    }
-                }
+        height: parent.height - 137px;
+        for f in root.filas: Rectangle {
+            height: 40px;
+            if f.titulo != "": Text { x: 4px; y: 15px; text: f.titulo; color: T.suave; font-size: 12px; font-weight: 600; }
+            for e[i] in f.l: Rectangle {
+                x: i * 42px;
+                width: 40px;
+                height: 40px;
+                border-radius: T.chico;
+                property <bool> dentro: t.has-hover;
+                changed dentro => { if self.dentro { root.actual = e; root.sobre = Datos.emoji-nombre(e); } }
+                background: t.has-hover ? T.pasar : transparent;
+                Text { text: e; font-size: 23px; }
+                t := TouchArea { mouse-cursor: pointer; clicked => { root.elegido(e); } }
             }
         }
+    }
+    Rectangle { y: parent.height - 41px; height: 1px; background: T.linea; }
+    HorizontalLayout {
+        x: 14px;
+        y: parent.height - 40px;
+        width: parent.width - 28px;
+        height: 40px;
+        spacing: 9px;
+        if root.actual != "": Text { text: root.actual; font-size: 20px; vertical-alignment: center; }
+        Text { text: root.actual == "" ? "Elige un emoji" : root.sobre; color: T.suave; font-size: 13px; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
     }
 }
 
@@ -1281,6 +1469,7 @@ component Redactor inherits Rectangle {
     in-out property <bool> emojis;
     out property <[Fila]> sug;
     out property <int> cual;
+    callback abajo();
     property <Hecho> hecho;
     property <bool> movida;
     property <string> aqui: Datos.canal;
@@ -1342,11 +1531,13 @@ component Redactor inherits Rectangle {
                             if e.text == Key.Escape { root.sug = []; return accept; }
                         }
                         if e.text == Key.Return && !e.modifiers.shift { root.mandar(); return accept; }
-                        if e.text == "k" && e.modifiers.control { Datos.pulsar("abrir:ir"); return accept; }
-                        if e.text.to-lowercase() == "m" && e.modifiers.control && e.modifiers.shift { Datos.llamada("mudo"); return accept; }
+                        if Teclas.usa(e) { return accept; }
                         if e.text == "v" && e.modifiers.control && Datos.pegar() { return accept; }
                         if e.text == Key.UpArrow && self.text == "" { Datos.pulsar("editar-ultimo"); return accept; }
-                        if e.text == Key.Escape { root.emojis = false; Datos.mensaje("no-responder", ""); return accept; }
+                        if e.text == Key.Escape {
+                            if root.emojis { root.emojis = false; } else if Datos.respondiendo != "" { Datos.mensaje("no-responder", ""); } else if Datos.panel != "" { Datos.panel = ""; } else { root.abajo(); }
+                            return accept;
+                        }
                         return reject;
                     }
                 }
@@ -1379,15 +1570,19 @@ component Mando inherits Rectangle {
     in property <int> modo;
     in property <bool> largo;
     callback pulsado;
+    property <bool> dentro: ta.has-hover;
+    changed dentro => { if self.dentro { Pista.pon(root.nombre, root.absolute-position, root.width, root.height, false); } else { Pista.quita(root.nombre); } }
     width: root.largo ? 66px : 46px;
     height: 46px;
     border-radius: ta.has-hover && !root.largo ? T.radio * 1px : 23px;
+    animate border-radius { duration: 120ms; easing: ease-out; }
     background: root.modo == 1 ? T.panel.mix(T.rojo, 0.76) : root.modo == 2 ? T.vivo : root.modo == 3 ? T.rojo : T.panel;
     accessible-role: button;
     accessible-label: root.nombre;
     accessible-action-default => { root.pulsado(); }
+    Rectangle { border-radius: root.border-radius; background: ta.has-hover ? #ffffff14 : transparent; }
     Image { source: root.dibujo; colorize: root.modo == 1 ? #ff8296 : root.modo == 0 ? T.texto : white; width: 20px; height: 20px; }
-    ta := TouchArea { mouse-cursor: pointer; clicked => { root.pulsado(); } }
+    ta := TouchArea { mouse-cursor: pointer; clicked => { Pista.quita(root.nombre); root.pulsado(); } }
 }
 
 component Rotulo inherits Rectangle {
@@ -1616,7 +1811,9 @@ component Chat inherits Panel {
     property <int> llegados: Datos.llegados;
     changed llegados => { if s.pegado && Datos.llegados > 0 { Datos.llegados = 0; } }
     Timer { interval: 1800ms; running: Datos.destacado != ""; triggered => { Datos.destacado = ""; } }
-    changed c => { s.pegado = true; s.abajo(); red.emojis = false; Datos.llegados = 0; if !T.movil { red.enfocar(); } }
+    changed c => { s.pegado = true; s.abajo(); red.emojis = false; Datos.llegados = 0; Datos.panel = ""; if !T.movil { red.enfocar(); } }
+    property <bool> tapado: Datos.dialogo || Datos.grande != "" || Datos.panel != "";
+    changed tapado => { if !self.tapado && !T.movil && Datos.canal != "" { red.enfocar(); } }
     VerticalLayout {
         padding: root.estrecho ? 0px : 1px;
         HorizontalLayout {
@@ -1632,10 +1829,10 @@ component Chat inherits Panel {
             if Datos.tema != "" && !root.estrecho: Rectangle { width: 1px; Rectangle { width: 1px; height: 20px; background: T.linea; } }
             HorizontalLayout { padding-left: 6px; horizontal-stretch: 1; Text { text: root.estrecho ? "" : Datos.tema; color: T.suave; font-size: 13px; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; } }
             if Datos.puede-llamar && Datos.canal != "": BotonIcono { nombre: Datos.llamada-aqui ? "Colgar" : Datos.en-servidor ? "Entrar a la voz de este canal" : "Llamar"; dibujo: Datos.llamada-aqui ? @image-url("iconos/colgar.svg") : @image-url("iconos/telefono.svg"); tono: Datos.llamada-aqui ? T.rojo : T.vivo; pulsado => { Datos.llamada(Datos.llamada-aqui ? "colgar" : "entrar"); } }
-            if Datos.canal != "": BotonIcono { nombre: "Buscar en este chat"; dibujo: @image-url("iconos/buscar.svg"); pulsado => { Datos.pulsar("abrir:chat"); } }
+            if Datos.canal != "": BotonIcono { nombre: "Buscar · Ctrl+F"; dibujo: @image-url("iconos/buscar.svg"); tono: Datos.panel == "buscar" ? T.texto : T.suave; pulsado => { if Datos.panel == "buscar" { Datos.panel = ""; } else { Datos.pulsar("abrir:chat"); } } }
             if Datos.canal != "" && !root.estrecho: BotonIcono { nombre: Datos.silenciado ? "Volver a avisar de este chat" : "Silenciar este chat"; dibujo: Datos.silenciado ? @image-url("iconos/silencio.svg") : @image-url("iconos/campana.svg"); pulsado => { Datos.pulsar("mudo:" + Datos.canal); } }
-            if Datos.canal != "" && !root.estrecho: BotonIcono { nombre: "Mensajes fijados"; dibujo: @image-url("iconos/fijar.svg"); pulsado => { Datos.pulsar("fijados"); } }
-            if Datos.canal != "" && Datos.en-servidor && !root.estrecho: BotonIcono { nombre: "Miembros"; dibujo: @image-url("iconos/amigos.svg"); tono: root.gente ? T.texto : T.suave; pulsado => { root.gente = !root.gente; } }
+            if Datos.canal != "" && !root.estrecho: BotonIcono { nombre: "Mensajes fijados"; dibujo: @image-url("iconos/fijar.svg"); tono: Datos.panel == "fijados" ? T.texto : T.suave; pulsado => { if Datos.panel == "fijados" { Datos.panel = ""; } else { Datos.pulsar("fijados"); } } }
+            if Datos.canal != "" && Datos.en-servidor && !root.estrecho: BotonIcono { nombre: root.gente && Datos.panel == "" ? "Ocultar miembros" : "Ver miembros"; dibujo: @image-url("iconos/amigos.svg"); tono: root.gente && Datos.panel == "" ? T.texto : T.suave; pulsado => { root.gente = Datos.panel != "" || !root.gente; Datos.panel = ""; } }
         }
         Rectangle { height: 1px; background: T.linea; }
         if Datos.llamada-aqui: PanelLlamada { height: root.teatro ? root.height - 63px : Datos.videos.length > 0 ? max(300px, root.height * 0.58) : max(236px, root.height * 0.42); }
@@ -1643,9 +1840,15 @@ component Chat inherits Panel {
         s := ScrollView {
             property <bool> pegado: true;
             vertical-stretch: 1;
+            max-height: Datos.canal == "" ? 0px : 100000px;
             visible: Datos.canal != "" && !root.teatro;
             function abajo() { self.content-y = min(0px, self.visible-height - self.content-height); }
-            changed content-height => { if self.pegado { self.abajo(); } }
+            property <length> alto-antes;
+            changed content-height => {
+                if self.pegado { self.abajo(); } else if Datos.antepone { self.content-y -= max(0px, self.content-height - self.alto-antes); }
+                Datos.antepone = false;
+                self.alto-antes = self.content-height;
+            }
             changed visible-height => { if self.pegado { self.abajo(); } }
             scrolled => {
                 self.pegado = -self.content-y + self.visible-height > self.content-height - 60px;
@@ -1656,6 +1859,16 @@ component Chat inherits Panel {
                 alignment: end;
                 padding-top: 14px;
                 padding-bottom: 12px;
+                if Datos.cargando-chat: VerticalLayout {
+                    padding-left: 20px;
+                    spacing: 22px;
+                    for a in [0.62, 0.4, 0.72, 0.5, 0.34, 0.6]: HorizontalLayout {
+                        spacing: 14px;
+                        alignment: start;
+                        Rectangle { width: 40px; height: 40px; border-radius: 20px; background: T.pasar; }
+                        VerticalLayout { spacing: 8px; padding-top: 3px; Rectangle { width: 110px; height: 13px; border-radius: 6.5px; background: T.linea; } Rectangle { width: a * (root.width - 120px); height: 13px; border-radius: 6.5px; background: T.pasar; } }
+                    }
+                }
                 if Datos.principio: VerticalLayout {
                     padding: 20px;
                     padding-top: 40px;
@@ -1740,6 +1953,7 @@ component Chat inherits Panel {
         x: root.estrecho ? 8px : 19px;
         y: root.height - self.height - (root.estrecho ? 25px : 26px);
         width: root.width - 2 * self.x;
+        abajo => { s.pegado = true; s.abajo(); Datos.pulsar("leido:"); }
     }
     if red.sug.length > 0: Rectangle {
         x: red.x;
@@ -1799,8 +2013,13 @@ component Redondo inherits Rectangle {
     in property <image> dibujo;
     in property <string> cara;
     in property <int> nuevos;
+    in property <bool> sin-leer;
     in property <bool> pequeno;
+    in property <string> menu;
     callback pulsado;
+    property <bool> dentro: ta.has-hover;
+    property <bool> largo;
+    changed dentro => { if self.dentro { Pista.pon(root.nombre, root.absolute-position, root.width, root.height, true); } else { Pista.quita(root.nombre); } }
     property <image> foto: root.cara == "" ? @image-url("") : Datos.retrato(root.cara, round(48px / 1phx), round(48px / 1phx), round((root.activo ? T.chico : 24px) / 1phx), Datos.version);
     width: root.pequeno ? 40px : 48px;
     height: self.width;
@@ -1813,7 +2032,7 @@ component Redondo inherits Rectangle {
     if !root.pequeno: Rectangle {
         x: -14px;
         width: 4px;
-        height: root.activo ? 34px : ta.has-hover ? 20px : root.nuevos > 0 ? 10px : 0px;
+        height: root.activo ? 34px : ta.has-hover ? 20px : root.nuevos > 0 || root.sin-leer ? 10px : 0px;
         animate height { duration: 150ms; }
         border-top-right-radius: 4px;
         border-bottom-right-radius: 4px;
@@ -1822,8 +2041,88 @@ component Redondo inherits Rectangle {
     if root.foto.width > 0: Image { width: 100%; height: 100%; source: root.foto; }
     if root.foto.width == 0 && root.siglas != "": Text { text: root.siglas; color: root.activo ? white : T.texto; font-weight: 600; font-size: 15px; }
     if root.siglas == "": Image { source: root.dibujo; colorize: root.activo ? white : root.pequeno && !ta.has-hover ? T.suave : T.texto; width: 20px; height: 20px; }
-    ta := TouchArea { mouse-cursor: pointer; clicked => { root.pulsado(); } }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { Pista.quita(root.nombre); if root.largo { root.largo = false; } else { root.pulsado(); } }
+        pointer-event(e) => {
+            if e.kind == PointerEventKind.down { root.largo = false; }
+            if e.kind == PointerEventKind.down && e.button == PointerEventButton.right && root.menu != "" { Menu.en("servidor", root.menu, self.absolute-position, self.mouse-x, self.mouse-y); }
+        }
+    }
+    Timer { interval: 450ms; running: T.movil && ta.pressed && !root.largo && root.menu != ""; triggered => { root.largo = true; Menu.en("servidor", root.menu, ta.absolute-position, 0px, 0px); } }
     Globo { x: parent.width - self.width + 4px; y: parent.height - self.height + 3px; n: root.nuevos; }
+}
+
+component PanelYo inherits Rectangle {
+    callback elegido();
+    height: yo-todo.preferred-height;
+    background: T.efecto == "cristal" ? T.vidrio : T.panel;
+    border-radius: T.radio * 1px;
+    yo-todo := VerticalLayout {
+        if Datos.en-llamada: Rectangle {
+            height: 56px;
+            HorizontalLayout {
+                padding-left: 12px;
+                padding-right: 7px;
+                spacing: 9px;
+                VerticalLayout {
+                    alignment: center;
+                    Image {
+                        width: 19px;
+                        height: 19px;
+                        source: @image-url("iconos/senal.svg");
+                        colorize: Datos.llamada-red == 3 ? T.rojo.brighter(20%) : Datos.llamada-red == 2 || Datos.llamada-estado != "En llamada" ? #f5b301 : T.vivo;
+                        property <bool> dentro: tr.has-hover;
+                        changed dentro => { if self.dentro { Pista.pon(Datos.llamada-ping, self.absolute-position, self.width, self.height, false); } else { Pista.quita(Datos.llamada-ping); } }
+                        tr := TouchArea { }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 1px;
+                    horizontal-stretch: 1;
+                    Text { text: Datos.llamada-estado; color: Datos.llamada-estado == "En llamada" ? T.vivo : #f5b301; font-size: 14px; font-weight: 700; overflow: elide; }
+                    Text { text: Datos.llamada-tiempo + (Datos.llamada-tiempo == "" ? "" : " · ") + Datos.llamada-sitio; color: tl.has-hover ? T.texto : T.suave; font-size: 12px; overflow: elide; }
+                }
+                VerticalLayout { alignment: center; BotonIcono { width: 32px; height: 32px; visible: !T.movil; nombre: Datos.pantalla-compartida ? "Dejar de compartir" : "Compartir pantalla"; dibujo: @image-url("iconos/pantalla.svg"); tono: Datos.pantalla-compartida ? T.vivo : T.suave; pulsado => { if Datos.pantalla-compartida { Datos.llamada("pan"); } else { Datos.pulsar("abrir:compartir"); } } } }
+                VerticalLayout { alignment: center; BotonIcono { width: 32px; height: 32px; nombre: "Colgar"; dibujo: @image-url("iconos/colgar.svg"); tono: T.rojo.brighter(12%); pulsado => { Datos.llamada("colgar"); } } }
+            }
+            tl := TouchArea { x: 38px; width: max(0px, parent.width - 38px - (T.movil ? 40px : 72px)); mouse-cursor: pointer; clicked => { Datos.pulsar("ir:" + Datos.llamada-canal); root.elegido(); } }
+            Rectangle { x: 10px; y: parent.height - 1px; width: parent.width - 20px; height: 1px; background: T.linea; }
+        }
+        HorizontalLayout {
+            height: 56px;
+            padding-left: 5px;
+            padding-right: 7px;
+            Rectangle {
+                horizontal-stretch: 1;
+                border-radius: T.chico;
+                background: ty.has-hover ? T.pasar : transparent;
+                y: 5px;
+                height: 46px;
+                HorizontalLayout {
+                    padding-left: 5px;
+                    padding-right: 4px;
+                    spacing: 10px;
+                    VerticalLayout { alignment: center; Cara { width: 34px; letra: Datos.mi-letra; tono: Datos.mi-color; ruta: Datos.mi-cara; marco: Datos.mi-marco; estado: Datos.mi-presencia; } }
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 1px;
+                        horizontal-stretch: 1;
+                        Text { text: Datos.yo; color: Datos.mi-color; font-size: 14.5px; font-weight: 700; overflow: elide; }
+                        Text { text: Datos.mi-estado; color: T.suave; font-size: 12px; overflow: elide; }
+                    }
+                }
+                accessible-role: button;
+                accessible-label: "Tu estado y tu perfil";
+                accessible-action-default => { Menu.en("yo", "", self.absolute-position, 0px, -250px); }
+                ty := TouchArea { mouse-cursor: pointer; clicked => { Menu.en("yo", "", self.absolute-position, 0px, -250px); } }
+            }
+            VerticalLayout { alignment: center; BotonIcono { width: 32px; height: 32px; nombre: Datos.mudo ? "Activar el micrófono" : "Silenciarte"; dibujo: Datos.mudo ? @image-url("iconos/micro-no.svg") : @image-url("iconos/micro.svg"); tono: Datos.mudo ? T.rojo.brighter(18%) : T.suave; pulsado => { Datos.llamada("mudo"); } } }
+            VerticalLayout { alignment: center; BotonIcono { width: 32px; height: 32px; nombre: Datos.sordo ? "Volver a oír" : "Ensordecerte"; dibujo: Datos.sordo ? @image-url("iconos/cascos-no.svg") : @image-url("iconos/cascos.svg"); tono: Datos.sordo ? T.rojo.brighter(18%) : T.suave; pulsado => { Datos.llamada("sordo"); } } }
+            VerticalLayout { alignment: center; BotonIcono { width: 32px; height: 32px; nombre: "Ajustes"; dibujo: Iconos.de("ajustes"); pulsado => { Datos.pulsar("abrir:yo"); } } }
+        }
+    }
 }
 
 component Lateral inherits HorizontalLayout {
@@ -1841,9 +2140,9 @@ component Lateral inherits HorizontalLayout {
                     padding-left: root.estrecho ? 10px : 19px;
                     padding-bottom: 8px;
                     spacing: 10px;
-                    Redondo { nombre: "Amigos"; activo: Datos.en-amigos; dibujo: Iconos.de("amigos"); nuevos: Datos.nuevos-amigos; pulsado => { Datos.servidor(""); } }
+                    Redondo { nombre: "Mensajes directos"; activo: Datos.en-amigos; dibujo: Iconos.de("amigos"); nuevos: Datos.nuevos-amigos; pulsado => { Datos.servidor(""); } }
                     HorizontalLayout { padding-left: 10px; Rectangle { width: 28px; height: 2px; background: T.linea; } Rectangle { } }
-                    for s in Datos.servidores: Redondo { nombre: s.nombre; siglas: s.siglas; cara: s.cara; activo: s.activo; nuevos: s.nuevos; pulsado => { Datos.servidor(s.id); } }
+                    for s in Datos.servidores: Redondo { nombre: s.nombre; siglas: s.siglas; cara: s.cara; activo: s.activo; nuevos: s.nuevos; sin-leer: s.sin-leer; menu: s.id; pulsado => { Datos.servidor(s.id); } }
                     Redondo { nombre: "Crear o unirse a un servidor"; dibujo: Iconos.de("mas"); pulsado => { Datos.pulsar("abrir:servidores"); } }
                 }
             }
@@ -1851,10 +2150,8 @@ component Lateral inherits HorizontalLayout {
                 padding-left: root.estrecho ? 14px : 23px;
                 padding-bottom: 2px;
                 spacing: 8px;
-                Redondo { pequeno: true; nombre: "Ir a un chat"; dibujo: @image-url("iconos/buscar.svg"); pulsado => { Datos.pulsar("abrir:ir"); } }
+                Redondo { pequeno: true; nombre: "Ir a un chat · Ctrl+K"; dibujo: @image-url("iconos/buscar.svg"); pulsado => { Datos.pulsar("abrir:ir"); } }
                 Redondo { pequeno: true; nombre: "Personalizar fondo y colores"; dibujo: @image-url("iconos/paleta.svg"); pulsado => { Datos.pulsar("abrir:tema"); } }
-                Redondo { pequeno: true; nombre: "Micrófono y auriculares"; dibujo: @image-url("iconos/cascos.svg"); pulsado => { Datos.pulsar("abrir:voz"); } }
-                Redondo { pequeno: true; nombre: "Sonidos y avisos"; dibujo: @image-url("iconos/campana.svg"); pulsado => { Datos.pulsar("abrir:avisos"); } }
             }
         }
     }
@@ -1867,7 +2164,7 @@ component Lateral inherits HorizontalLayout {
                 height: 60px;
                 padding: 12px;
                 padding-left: 18px;
-                Text { text: "Amigos"; color: T.texto; font-size: 19px; font-weight: 700; vertical-alignment: center; horizontal-stretch: 1; }
+                Text { text: "Mensajes"; color: T.texto; font-size: 19px; font-weight: 700; vertical-alignment: center; horizontal-stretch: 1; }
                 BotonIcono { nombre: "Añadir amigo"; dibujo: Iconos.de("mas"); pulsado => { Datos.pulsar("abrir:amigo"); } }
             }
             if Datos.en-servidor: cartel := Rectangle {
@@ -1902,6 +2199,7 @@ component Lateral inherits HorizontalLayout {
                     VerticalLayout { alignment: center; BotonIcono { nombre: "Invitar"; dibujo: Iconos.de("invitar"); pulsado => { Datos.pulsar("abrir:invitar"); } } }
                     VerticalLayout { alignment: center; BotonIcono { nombre: "Ajustes del servidor"; dibujo: Iconos.de("ajustes"); pulsado => { Datos.pulsar("ajustes:General"); } } }
                 }
+                TouchArea { width: parent.width - 92px; x: 0; mouse-cursor: pointer; clicked => { Menu.en("servidor", "", self.absolute-position, 10px, self.height - 6px); } }
                 Rectangle { y: parent.height - 1px; height: 1px; background: T.linea; }
             }
             ScrollView {
@@ -1914,54 +2212,7 @@ component Lateral inherits HorizontalLayout {
                     for f in Datos.lista: FilaLista { f: f; pulsado => { Datos.fila(f.tipo, f.id); if f.tipo != "titulo" { root.elegido(); } } }
                 }
             }
-            if Datos.en-llamada && (root.estrecho || !Datos.llamada-aqui): HorizontalLayout {
-                padding: 9px;
-                padding-bottom: 0px;
-                Rectangle {
-                    height: 54px;
-                    border-radius: T.radio * 1px;
-                    background: T.vivo.transparentize(84%);
-                    border-width: 1px;
-                    border-color: T.vivo.transparentize(60%);
-                    TouchArea { mouse-cursor: pointer; clicked => { Datos.pulsar("ir:" + Datos.llamada-canal); root.elegido(); } }
-                    HorizontalLayout {
-                        padding-left: 13px;
-                        padding-right: 7px;
-                        VerticalLayout {
-                            alignment: center;
-                            spacing: 2px;
-                            horizontal-stretch: 1;
-                            Text { text: Datos.llamada-estado; color: T.vivo; font-size: 14px; font-weight: 700; overflow: elide; }
-                            Text { text: Datos.llamada-titulo + "  " + Datos.llamada-tiempo; color: T.suave; font-size: 12px; overflow: elide; }
-                        }
-                        VerticalLayout { alignment: center; BotonIcono { nombre: Datos.mudo ? "Activar micrófono" : "Silenciar micrófono"; dibujo: Datos.mudo ? @image-url("iconos/micro-no.svg") : @image-url("iconos/micro.svg"); tono: Datos.mudo ? T.rojo : T.suave; pulsado => { Datos.llamada("mudo"); } } }
-                        VerticalLayout { alignment: center; BotonIcono { nombre: "Colgar"; dibujo: @image-url("iconos/colgar.svg"); tono: T.rojo; pulsado => { Datos.llamada("colgar"); } } }
-                    }
-                }
-            }
-            HorizontalLayout {
-                padding: 9px;
-                Rectangle {
-                    height: 60px;
-                    background: T.efecto == "cristal" ? T.vidrio : T.panel;
-                    border-radius: T.radio * 1px;
-                    TouchArea { mouse-cursor: pointer; clicked => { Datos.pulsar("abrir:yo"); } }
-                    HorizontalLayout {
-                        padding-left: 10px;
-                        padding-right: 8px;
-                        spacing: 11px;
-                        VerticalLayout { alignment: center; Cara { width: 38px; letra: Datos.mi-letra; tono: Datos.mi-color; ruta: Datos.mi-cara; marco: Datos.mi-marco; estado: Datos.mi-presencia; } }
-                        VerticalLayout {
-                            alignment: center;
-                            spacing: 2px;
-                            horizontal-stretch: 1;
-                            Text { text: Datos.yo; color: Datos.mi-color; font-size: 15px; font-weight: 700; overflow: elide; }
-                            Text { text: Datos.mi-estado; color: T.suave; font-size: 12px; }
-                        }
-                        VerticalLayout { alignment: center; BotonIcono { nombre: "Tu perfil"; dibujo: Iconos.de("ajustes"); pulsado => { Datos.pulsar("abrir:yo"); } } }
-                    }
-                }
-            }
+            HorizontalLayout { padding: 8px; PanelYo { elegido => { root.elegido(); } } }
         }
     }
 }
@@ -2274,6 +2525,190 @@ component Luz inherits Rectangle {
     }
 }
 
+component Hallados inherits Panel {
+    in property <bool> lleno;
+    suelto: !root.lleno;
+    background: root.lleno ? T.ventana : T.vidrio;
+    property <bool> busca: Datos.panel == "buscar";
+    TouchArea { }
+    init => { if root.busca && !T.movil { q.enfocar(); } }
+    property <string> cual: Datos.panel;
+    changed cual => { if root.busca && !T.movil { q.enfocar(); } }
+    VerticalLayout {
+        padding: 1px;
+        HorizontalLayout {
+            height: 58px;
+            padding: 11px;
+            padding-left: 17px;
+            Text { text: root.busca ? "Buscar" : "Mensajes fijados"; color: T.texto; font-size: 17px; font-weight: 700; vertical-alignment: center; horizontal-stretch: 1; }
+            BotonIcono { nombre: "Cerrar"; dibujo: @image-url("iconos/cerrar.svg"); pulsado => { Datos.panel = ""; } }
+        }
+        VerticalLayout {
+            visible: root.busca;
+            height: root.busca ? self.preferred-height : 0px;
+            padding-left: 12px;
+            padding-right: 12px;
+            padding-bottom: 10px;
+            spacing: 8px;
+            q := Caja {
+                pista: "Qué quieres encontrar";
+                text <=> Datos.hallar;
+                accepted => { Datos.pulsar("hallar"); }
+                tecla(t) => { if t == Key.Escape { Datos.panel = ""; return true; } return false; }
+            }
+            if Datos.en-servidor: HorizontalLayout {
+                spacing: 6px;
+                for n[i] in ["Este canal", "Todo el servidor"]: Rectangle {
+                    height: 32px;
+                    preferred-width: 0px;
+                    horizontal-stretch: 1;
+                    border-radius: 16px;
+                    background: (i == 1) == Datos.hallar-todo ? T.acento.transparentize(70%) : T.pasar;
+                    accessible-role: tab;
+                    accessible-label: n;
+                    Text { text: n; color: (i == 1) == Datos.hallar-todo ? T.texto : T.suave; font-size: 13px; font-weight: 600; }
+                    TouchArea { mouse-cursor: pointer; clicked => { Datos.hallar-todo = i == 1; if Datos.hallar != "" { Datos.pulsar("hallar"); } } }
+                }
+            }
+        }
+        Rectangle { height: 1px; background: T.linea; }
+        if Datos.hallado-nota != "": VerticalLayout { padding: 18px; Text { text: Datos.hallado-nota; color: T.suave; font-size: 14px; wrap: word-wrap; horizontal-alignment: center; } }
+        ListView {
+            vertical-stretch: 1;
+            for h in Datos.hallados: Rectangle {
+                height: cu.preferred-height + 8px;
+                Rectangle {
+                    x: 8px;
+                    y: 4px;
+                    width: parent.width - 16px;
+                    height: parent.height - 8px;
+                    border-radius: T.chico;
+                    background: th.has-hover ? T.texto.transparentize(90%) : T.pasar;
+                    cu := HorizontalLayout {
+                        padding: 10px;
+                        spacing: 10px;
+                        VerticalLayout { alignment: start; Cara { width: 32px; letra: h.letra; tono: h.color; ruta: h.cara; } }
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 2px;
+                            HorizontalLayout {
+                                spacing: 7px;
+                                Text { text: h.autor; color: h.color; font-size: 14px; font-weight: 700; overflow: elide; }
+                                Text { text: h.cuando; color: T.suave; font-size: 11.5px; vertical-alignment: center; horizontal-stretch: 1; }
+                            }
+                            if h.donde != "": Text { text: "# " + h.donde; color: T.suave; font-size: 12px; overflow: elide; }
+                            Text { text: h.texto; color: T.texto; font-size: 14px; wrap: word-wrap; }
+                        }
+                    }
+                    th := TouchArea { mouse-cursor: pointer; clicked => { Datos.pulsar(h.id); if root.lleno { Datos.panel = ""; } } }
+                }
+            }
+        }
+    }
+}
+
+component Globito inherits Rectangle {
+    in property <length> cabe;
+    visible: Pista.texto != "" && !Menu.abierto;
+    width: min(gt.preferred-width + 22px, root.cabe - 12px);
+    height: 31px;
+    x: max(6px, min(root.cabe - self.width - 6px, Pista.lado == 1 ? Pista.x + 12px : Pista.x - self.width / 2));
+    y: Pista.lado == 1 ? Pista.y - self.height / 2 : Pista.lado == 2 ? Pista.y + 7px : Pista.y - self.height - 7px;
+    border-radius: 9px;
+    background: #06070d;
+    border-width: 1px;
+    border-color: #ffffff24;
+    drop-shadow-blur: 14px;
+    drop-shadow-offset-y: 4px;
+    drop-shadow-color: #00000066;
+    gt := Text { text: Pista.texto; color: white; font-size: 13px; font-weight: 600; overflow: elide; }
+}
+
+component MenuFlotante inherits Rectangle {
+    background: T.movil ? #04050b90 : transparent;
+    TouchArea {
+        pointer-event(e) => { if e.kind == PointerEventKind.down { Menu.abierto = false; } }
+        scroll-event(e) => { Menu.abierto = false; return accept; }
+    }
+    Rectangle {
+        width: T.movil ? root.width - 16px : Menu.emojis.length > 0 ? 248px : 232px;
+        height: min(root.height - 16px, cuerpo.preferred-height);
+        x: T.movil ? 8px : max(8px, min(Menu.x, root.width - self.width - 8px));
+        y: T.movil ? root.height - self.height - 8px : max(8px, min(Menu.y, root.height - self.height - 8px));
+        background: T.ventana;
+        border-radius: T.radio * 1px;
+        border-width: 1px;
+        border-color: T.texto.transparentize(86%);
+        drop-shadow-blur: 30px;
+        drop-shadow-offset-y: 10px;
+        drop-shadow-color: #00000080;
+        TouchArea { }
+        cuerpo := VerticalLayout {
+            padding: 6px;
+            if Menu.emojis.length > 0: HorizontalLayout {
+                height: T.movil ? 54px : 44px;
+                padding-bottom: 6px;
+                spacing: 4px;
+                for e in Menu.emojis: Rectangle {
+                    preferred-width: 0px;
+                    horizontal-stretch: 1;
+                    border-radius: T.chico;
+                    background: te.has-hover ? T.texto.transparentize(84%) : T.pasar;
+                    accessible-role: button;
+                    accessible-label: "Reaccionar con " + e;
+                    accessible-action-default => { Menu.abierto = false; Datos.pulsar("reaccion:" + Menu.mensaje + ":" + e); }
+                    Text { text: e; font-size: 19px; }
+                    te := TouchArea { mouse-cursor: pointer; clicked => { Menu.abierto = false; Datos.pulsar("reaccion:" + Menu.mensaje + ":" + e); } }
+                }
+                Rectangle {
+                    preferred-width: 0px;
+                    horizontal-stretch: 1;
+                    border-radius: T.chico;
+                    background: to.has-hover ? T.texto.transparentize(84%) : T.pasar;
+                    Image { source: @image-url("iconos/reaccion.svg"); colorize: T.suave; width: 18px; height: 18px; }
+                    to := TouchArea { mouse-cursor: pointer; clicked => { Menu.abierto = false; Datos.reaccionando = Menu.mensaje; } }
+                }
+            }
+            if Menu.titulo != "": HorizontalLayout { height: 28px; padding-left: 10px; padding-right: 10px; Text { text: Menu.titulo; color: T.suave; font-size: 12px; font-weight: 700; overflow: elide; vertical-alignment: center; } }
+            for c in Menu.l: VerticalLayout {
+                if c.corte: VerticalLayout { padding-top: 5px; padding-bottom: 5px; Rectangle { height: 1px; background: T.linea; } }
+                Rectangle {
+                    height: T.movil ? 48px : c.detalle != "" ? 46px : 34px;
+                    border-radius: max(0px, T.chico - 3px);
+                    property <color> tinta: c.peligro ? (tm.has-hover ? white : T.rojo.brighter(25%)) : tm.has-hover ? T.texto : T.texto.transparentize(18%);
+                    background: !tm.has-hover ? transparent : c.peligro ? T.rojo : T.acento.transparentize(68%);
+                    accessible-role: button;
+                    accessible-label: c.texto;
+                    accessible-action-default => { if !c.fija { Menu.abierto = false; } Datos.pulsar(c.id); }
+                    HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 9px;
+                        spacing: 10px;
+                        if c.icono == "punto": VerticalLayout { alignment: center; Rectangle { width: 11px; height: 11px; border-radius: 5.5px; background: c.tono; } }
+                        VerticalLayout {
+                            alignment: center;
+                            horizontal-stretch: 1;
+                            Text { text: c.texto; color: tinta; font-size: 14px; font-weight: 500; overflow: elide; }
+                            if c.detalle != "": Text { text: c.detalle; color: T.suave; font-size: 11.5px; overflow: elide; }
+                        }
+                        if c.marcada: VerticalLayout { alignment: center; Image { source: @image-url("iconos/si.svg"); colorize: T.verde; width: 17px; height: 17px; } }
+                        if c.icono != "" && c.icono != "punto" && !c.marcada: VerticalLayout { alignment: center; Image { source: Iconos.de(c.icono); colorize: tinta; width: 17px; height: 17px; } }
+                    }
+                    tm := TouchArea { mouse-cursor: pointer; clicked => { if !c.fija { Menu.abierto = false; } Datos.pulsar(c.id); } }
+                }
+            }
+            if Menu.volumen >= 0: VerticalLayout {
+                padding: 10px;
+                padding-top: 8px;
+                padding-bottom: 6px;
+                spacing: 4px;
+                HorizontalLayout { Text { text: "Volumen"; color: T.suave; font-size: 12.5px; horizontal-stretch: 1; } Text { text: round(vol.v) + " %"; color: T.suave; font-size: 12.5px; } }
+                vol := Barra { hasta: 400; v: Menu.volumen; cambia(n) => { Datos.llamada("volumen:" + Menu.uid + ":" + n); } }
+            }
+        }
+    }
+}
+
 export component Ventana inherits Window {
     title: "Respawn";
     icon: @image-url("icono.png");
@@ -2294,16 +2729,20 @@ export component Ventana inherits Window {
     public function copiar(t: string) { papel.text = t; papel.select-all(); papel.copy(); }
     fs := FocusScope {
         key-pressed(e) => {
-            if e.text == "k" && e.modifiers.control { Datos.pulsar("abrir:ir"); return accept; }
-            if e.text.to-lowercase() == "m" && e.modifiers.control && e.modifiers.shift { Datos.llamada("mudo"); return accept; }
+            if Teclas.usa(e) { return accept; }
+            if e.text == Key.F11 { root.full-screen = !root.full-screen; return accept; }
             if e.text == Key.Escape && Datos.grande != "" { Datos.grande = ""; return accept; }
             if e.text == Key.Escape && Datos.dialogo { Datos.dialogo = false; return accept; }
+            if e.text == Key.Escape && Datos.panel != "" { Datos.panel = ""; return accept; }
             return reject;
         }
     }
     papel := TextInput { visible: false; width: 0px; height: 0px; }
+    Timer { interval: 350ms; running: Pista.espera != "" && Pista.texto == ""; triggered => { Pista.texto = Pista.espera; } }
     public function atras() -> bool {
+        if Menu.abierto { Menu.abierto = false; return true; }
         if Datos.dialogo { Datos.dialogo = false; return true; }
+        if Datos.panel != "" { Datos.panel = ""; return true; }
         if Datos.grande != "" { Datos.grande = ""; return true; }
         if root.estrecho && !root.abierta && Datos.pantalla == "app" { root.abierta = true; return true; }
         return false;
@@ -2322,7 +2761,8 @@ export component Ventana inherits Window {
             spacing: 10px;
             if !root.estrecho || root.abierta: Lateral { estrecho: root.estrecho; resto: root.estrecho ? zona.width - 68px : root.width < 900px ? 236px : 272px; elegido => { root.abierta = !root.estrecho; } }
             if !root.estrecho || !root.abierta: Chat { horizontal-stretch: 1; estrecho: root.estrecho; gente <=> root.gente; abrir-lista => { root.abierta = true; } }
-            if root.gente && Datos.en-servidor && Datos.canal != "" && root.width > 999px: Panel {
+            if Datos.panel != "" && Datos.canal != "" && root.width > 999px: Hallados { width: 336px; }
+            if root.gente && Datos.panel == "" && Datos.en-servidor && Datos.canal != "" && root.width > 999px: Panel {
                 width: 236px;
                 ScrollView {
                     VerticalLayout {
@@ -2334,6 +2774,11 @@ export component Ventana inherits Window {
                     }
                 }
             }
+        }
+        if Datos.pantalla == "app" && Datos.panel != "" && Datos.canal != "" && root.width <= 999px && (!root.estrecho || !root.abierta): Rectangle {
+            background: #04050b90;
+            TouchArea { clicked => { Datos.panel = ""; } }
+            Hallados { x: parent.width - self.width; width: min(380px, parent.width); lleno: true; }
         }
         if Datos.sin-conexion && Datos.pantalla == "app": Rectangle { y: 0; height: 26px; background: T.rojo; Text { text: "Sin conexión. Reintentando…"; color: white; font-size: 13px; } }
         if Datos.grande != "": Rectangle {
@@ -2367,5 +2812,7 @@ export component Ventana inherits Window {
             drop-shadow-color: #00000066;
             av := Text { text: Datos.aviso; color: white; font-size: 14px; width: min(root.width - 76px, self.preferred-width); wrap: word-wrap; }
         }
+        if Menu.abierto: MenuFlotante { }
+        Globito { cabe: root.width; }
     }
 }

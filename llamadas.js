@@ -4,6 +4,18 @@ const LLAMANDO="📞 Llamando…", EN_CURSO="📞 Llamada en curso", PERDIDA="�
 const VOZ="🔊"; // un canal cuyo nombre empieza así es un canal de voz
 const esVoz = c => !!c?.name?.startsWith(VOZ);
 const sinVoz = n => n.startsWith(VOZ) ? n.slice(VOZ.length).trim() : n;
+// Supabase cierra la sala a quien se anuncia más de 5 veces en 30 s: se envía menos y siempre lo último
+function anunciador(ch){
+  let fichas=4, cuando=Date.now(), ultimo, dicho, reloj=0;
+  const mandar=()=>{
+    reloj=0; const t=JSON.stringify(ultimo); if(t===dicho) return;
+    const ya=Date.now(); fichas=Math.min(4,fichas+(ya-cuando)/6500); cuando=ya;
+    if(fichas<1){ reloj=setTimeout(mandar,(1-fichas)*6500+20); return; }
+    fichas--; dicho=t; ultimo?ch.track(ultimo):ch.untrack();
+  };
+  return {decir:x=>{ ultimo=x; if(!reloj) mandar(); }, otra:()=>{ clearTimeout(reloj); dicho=undefined; fichas=4; cuando=Date.now(); mandar(); }, parar:()=>clearTimeout(reloj)};
+}
+const espera = n => Math.min(15000,300*2**Math.min(6,n)); // entre un intento y otro
 
 function Llamadas(app){
 const {db,ok,avisar,dialogo,nombre,perfiles,avatar,portada}=app;
@@ -21,7 +33,7 @@ async function unirse(canal,contestando=false){
   if(!window.RTCPeerConnection) return avisar("Este navegador no permite llamadas");
   pararTono(); if(L) await colgar();
   const l=L={canal,ses:crypto.randomUUID(),pares:new Map(),ausentes:new Map(),gente:new Map(),nodos:new Map(),permitidos:new Set(),
-    voz:null,cam:null,pan:null,mudo:false,sordo:false,inicio:null,mensaje:null,ch:null,estado:"Conectando…",timbre:0,reloj:0};
+    voz:null,cam:null,pan:null,mudo:false,sordo:false,inicio:null,mensaje:null,ch:null,estado:"Conectando…",timbre:0,reloj:0,n:0,vuelta:0};
   pintar();
   try{
     try{ l.voz=await pedirMicro(); }
@@ -60,7 +72,7 @@ function soltar(l){
   clearInterval(l.reloj); clearTimeout(l.timbre); l.ausentes.forEach(clearTimeout);
   for(const s of [l.voz,l.cam,l.pan]) s?.getTracks().forEach(t=>t.stop());
   for(const p of [...l.pares.values()]) cerrarPar(l,p);
-  l.medidores?.forEach(m=>m.f.disconnect()); if(l.ch) db.removeChannel(l.ch); l.ch=null;
+  l.medidores?.forEach(m=>m.f.disconnect()); l.an?.parar(); const ch=l.ch; l.ch=null; if(ch) db.removeChannel(ch);
 }
 async function colgar(){
   const l=L; if(!l) return; L=null; pararTono(); Sonidos.tocar("colgar"); rejilla.replaceChildren(); escena.replaceChildren(); $("main").classList.remove("teatro"); pintar(); app.anunciar();
@@ -95,32 +107,46 @@ async function conectar(l){
 function intentar(l,privado){
   return new Promise(res=>{
     const ch=db.channel((privado?"llamada:":"llamada-abierta:")+l.canal,{config:{private:privado,presence:{key:l.ses},broadcast:{self:false}}});
-    let resuelto=false; const fin=r=>{ if(resuelto) return; resuelto=true; if(r!=="ok"){ db.removeChannel(ch); if(l.ch===ch) l.ch=null; } res(r); };
+    const an=anunciador(ch); let resuelto=false; const fin=r=>{ if(resuelto) return; resuelto=true; if(r!=="ok"){ if(l.ch===ch) l.ch=null; db.removeChannel(ch); } res(r); };
     ch.on("presence",{event:"sync"},()=>{ if(l.ch===ch) sincronizar(l); })
       .on("broadcast",{event:"adios"},({payload})=>fuera(l,payload?.de))
-      .on("broadcast",{event:"senal"},({payload})=>recibir(l,payload));
-    l.ch=ch;
+      .on("broadcast",{event:"senal"},({payload})=>recibir(l,payload))
+      .on("broadcast",{event:"estado"},({payload:x})=>{ const a=l.gente.get(x?.de); if(l.ch===ch && a && a.u===x.u && (a.n||0)<x.n){ l.gente.set(x.de,x); pintar(); } });
+    l.ch=ch; l.an=an;
     ch.subscribe((s,err)=>{
-      if(s==="SUBSCRIBED"){ fin("ok"); if(l.ch===ch) contarme(l); }
-      else if(s==="CHANNEL_ERROR") fin(privado&&/unauthori|permission|polic|private/i.test(err?.message||"")?"permiso":"red");
-      else if(s==="TIMED_OUT") fin("red");
+      if(l.ch!==ch) return fin("red");
+      if(s==="SUBSCRIBED"){ l.vuelta=0; fin("ok"); an.otra(); contarme(l); return; }
+      if(!resuelto) return fin(privado&&/unauthori|permission|polic|private/i.test(err?.message||"")?"permiso":"red");
+      l.ch=null; an.parar(); db.removeChannel(ch); volver(l,privado); // la sala se ha cerrado en plena llamada
     });
   });
 }
-const contarme = l => l.ch?.track({u:app.yo().id,mudo:l.mudo,sordo:l.sordo,cam:l.cam?.id||null,pan:l.pan?.id||null});
+function volver(l,privado){
+  setTimeout(async()=>{
+    if(!vigente(l)) return; await db.realtime.setAuth?.(); const r=await intentar(l,privado); if(!vigente(l) || r==="ok") return;
+    if(r==="permiso"){ avisar("Has salido de la llamada: ya no tienes acceso a ese canal"); colgar(); } else volver(l,privado);
+  },espera(l.vuelta++));
+}
+const estado = (l,x) => ({u:app.yo().id,mudo:l.mudo,sordo:l.sordo,cam:l.cam?.id||null,pan:l.pan?.id||null,n:l.n,...x});
+const repetirme = l => l.ch?.send({type:"broadcast",event:"estado",payload:estado(l,{de:l.ses})});
+// La presencia va con cupo; el aviso directo llega al momento
+function contarme(l){ l.n++; l.an?.decir(estado(l)); return repetirme(l); }
 function sincronizar(l){
   if(!vigente(l) || !l.ch) return;
   const ahora=l.ch.presenceState();
   for(const [ses,metas] of Object.entries(ahora)){
     const m=metas.at(-1); if(ses===l.ses || m.u===app.yo().id || !l.permitidos.has(m.u)) continue;
     clearTimeout(l.ausentes.get(ses)); l.ausentes.delete(ses);
-    const nuevo=!l.gente.has(ses); l.gente.set(ses,m);
+    const v=l.gente.get(ses), nuevo=!v; if(nuevo || !m.n || m.n>=(v.n||0)) l.gente.set(ses,m);
     if(!l.pares.has(ses)) crearPar(l,ses,m.u);
-    if(nuevo){ aviso(true); contestada(l); }
+    if(nuevo){ aviso(true); contestada(l); repetirme(l); }
   }
   // Un corte breve de la conexión con Supabase no tira la llamada
-  for(const ses of l.gente.keys()) if(!ahora[ses] && !l.ausentes.has(ses)) l.ausentes.set(ses,setTimeout(()=>fuera(l,ses),8000));
+  for(const ses of l.gente.keys()) if(!ahora[ses] && !l.ausentes.has(ses)) l.ausentes.set(ses,setTimeout(()=>irse(l,ses),8000));
   pintar();
+}
+function irse(l,ses){ // mientras siga la conexión directa, no se echa a nadie
+  if(l.pares.get(ses)?.pc.connectionState==="connected") l.ausentes.set(ses,setTimeout(()=>irse(l,ses),2000)); else fuera(l,ses);
 }
 function fuera(l,ses){
   if(!vigente(l) || !l.gente.has(ses)) return;
@@ -133,7 +159,7 @@ function fuera(l,ses){
 /* ---------- conexión con cada persona ---------- */
 function crearPar(l,ses,uid){
   const pc=new RTCPeerConnection({iceServers:ICE});
-  const p={ses,uid,pc,educado:l.ses<ses,ofreciendo:false,ignora:false,listo:false,intento:Date.now(),espera:[],flujos:new Map(),audios:new Map(),cand:[],cola:Promise.resolve()};
+  const p={ses,uid,pc,educado:l.ses<ses,ofreciendo:false,ignora:false,listo:false,intento:Date.now(),veces:0,espera:[],flujos:new Map(),audios:new Map(),cand:[],cola:Promise.resolve()};
   l.pares.set(ses,p);
   // Solo uno de los dos empieza. Si ambos ofrecen a la vez, Chrome anula una oferta y a veces deja de buscar conexión
   if(!p.educado){ if(!l.voz) pc.addTransceiver("audio",{direction:"recvonly"}); ponerPistas(l,p); }
@@ -166,18 +192,22 @@ function crearPar(l,ses,uid){
 function ponerPistas(l,p){ if(p.listo) return; p.listo=true; for(const s of [l.voz,l.cam,l.pan]) s?.getTracks().forEach(t=>p.pc.addTrack(t,s)); prepararPantalla(l,p); }
 // Las señales pueden perderse: si en unos segundos no hay conexión, se vuelve a intentar
 function vigilar(l){
-  for(const p of l.pares.values()){
-    if(p.pc.connectionState==="connected"){ p.intento=Date.now(); continue; }
+  for(const p of [...l.pares.values()]){
+    if(p.pc.connectionState==="connected"){ p.intento=Date.now(); p.veces=0; continue; }
     if(p.educado || Date.now()-p.intento<6000) continue;
-    p.intento=Date.now(); const d=p.pc.localDescription;
-    if(p.pc.signalingState==="have-local-offer") enviar(l,p,{desc:{type:d.type,sdp:d.sdp}}); else p.pc.restartIce();
+    p.intento=Date.now(); const d=p.pc.localDescription, sinRespuesta=p.pc.signalingState==="have-local-offer";
+    if(!sinRespuesta && ++p.veces>3){ cerrarPar(l,p); crearPar(l,p.ses,p.uid); continue; }
+    if(sinRespuesta) enviar(l,p,{desc:{type:d.type,sdp:d.sdp}}); else p.pc.restartIce();
   }
 }
 function cerrarPar(l,p){ l.pares.delete(p.ses); clearTimeout(p.envio); p.pc.onconnectionstatechange=null; p.pc.close(); p.audios.forEach(callar); l.medidores?.get(p.ses)?.f.disconnect(); l.medidores?.delete(p.ses); }
+const sesion = d => /^o=\S+ (\S+)/m.exec(d?.sdp||"")?.[1];
 const enviar = (l,p,x) => l.ch?.send({type:"broadcast",event:"senal",payload:{de:l.ses,u:app.yo().id,para:p.ses,...x}});
 function recibir(l,x){
   if(!vigente(l) || x?.para!==l.ses || !l.permitidos.has(x.u) || x.u===app.yo().id) return;
-  const p=l.pares.get(x.de)||crearPar(l,x.de,x.u); if(p.uid!==x.u) return;
+  let p=l.pares.get(x.de); const s=sesion(x.desc); if(p && p.uid!==x.u) return;
+  if(p?.sesion && s && p.sesion!==s){ cerrarPar(l,p); p=null; if(!(l.ses<x.de)) return void crearPar(l,x.de,x.u); } // la otra parte ha empezado de cero
+  p??=crearPar(l,x.de,x.u); if(s) p.sesion=s;
   p.cola=p.cola.then(async()=>{
     const pc=p.pc;
     if(x.desc){
@@ -233,14 +263,16 @@ async function pedirMicro(){
     return sale.stream;
   }catch{ c?.close(); s.getAudioTracks()[0].applyConstraints({...opcionesMicro(),noiseSuppression:true}).catch(()=>{}); avisar("Este navegador no permite el aislamiento de voz"); return s; }
 }
-function mudo(v){
-  const l=L; if(!l) return; if(!l.voz) return avisar("No hay micrófono. Revisa el permiso y vuelve a entrar");
-  l.mudo=v??!l.mudo; Sonidos.tocar(l.mudo?"silenciar":"activar"); if(!l.mudo&&l.sordo) ensordecer(false); l.voz.getAudioTracks().forEach(t=>t.enabled=!l.mudo); contarme(l); pintar();
-}
-function ensordecer(v){
-  const l=L; if(!l) return; l.sordo=v??!l.sordo; if(v===undefined) Sonidos.tocar(l.sordo?"silenciar":"activar"); if(l.sordo&&l.voz){ l.mudo=true; l.voz.getAudioTracks().forEach(t=>t.enabled=false); }
+function silencio(l,mudo,sordo){
+  l.mudo=mudo||!l.voz; l.sordo=sordo; l.voz?.getAudioTracks().forEach(t=>t.enabled=!l.mudo); Sonidos.tocar(l.mudo?"silenciar":"activar");
   l.pares.forEach(p=>volumen(l,p)); contarme(l); pintar();
 }
+async function mudo(){
+  const l=L; if(!l) return;
+  if(!l.voz){ await cambiarMicro(); if(!vigente(l) || !l.voz) return; l.mudo=true; }
+  silencio(l,!l.sordo&&!l.mudo,false);
+}
+function ensordecer(){ const l=L; if(!l) return; if(!l.sordo) l.antes=l.mudo; silencio(l,l.sordo?!!l.antes:true,!l.sordo); } // al volver a oír, el micro queda como estaba
 function volumen(l,p){
   const v=Math.min(4,Math.max(0,guardado.leer("volumen:"+p.uid,100)/100));
   p.audios.forEach(a=>{ if(v>1) amplificar(a); if(a.ganancia) a.ganancia.gain.value=v; a.volume=a.ganancia?1:v; a.muted=l.sordo; });

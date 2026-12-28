@@ -1,5 +1,5 @@
 //! Manejo por la entrada estándar, solo con la opción `prueba`.
-use crate::{estado::Accion, Bus, Datos, Ventana};
+use crate::{estado::Accion, Bus, Datos, Menu, Ventana};
 use slint::{
     platform::{Key, PointerEventButton, WindowEvent},
     ComponentHandle, LogicalPosition, LogicalSize, Model, SharedString,
@@ -92,6 +92,26 @@ fn orden(v: &Ventana, l: &str) -> Option<()> {
             let (que, t) = x.split_once(' ')?;
             d.invoke_mensaje(que.into(), d.get_mensajes().iter().find(|m| m.texto.starts_with(t))?.id);
         }
+        "menu" => {
+            let (tipo, t) = x.split_once(' ').unwrap_or((x, ""));
+            let id = match tipo {
+                "mensaje" => d.get_mensajes().iter().find(|m| m.texto.starts_with(t))?.id,
+                "servidor" => d.get_servidores().iter().find(|s| s.nombre == t)?.id,
+                "yo" => "".into(),
+                _ => d.get_lista().iter().chain(d.get_miembros().iter()).find(|f| f.texto == t && f.tipo == tipo)?.id,
+            };
+            v.global::<Menu>().invoke_pide(tipo.into(), id);
+        }
+        "elige" => {
+            let c = v.global::<Menu>().get_l().iter().find(|c| c.texto == x)?;
+            v.global::<Menu>().set_abierto(c.fija);
+            d.invoke_pulsar(c.id);
+        }
+        "hallar" => {
+            d.set_hallar_todo(x.starts_with("todo "));
+            d.set_hallar(x.trim_start_matches("todo ").into());
+            d.invoke_pulsar("hallar".into());
+        }
         "foto" => {
             let f = w.take_snapshot().ok()?;
             let mut e = png::Encoder::new(std::fs::File::create(x).ok()?, f.width(), f.height());
@@ -99,16 +119,24 @@ fn orden(v: &Ventana, l: &str) -> Option<()> {
             e.write_header().ok()?.write_image_data(f.as_bytes()).ok()?;
         }
         "ver" => {
-            let filas = |m: slint::ModelRc<crate::Fila>| m.iter().map(|f| format!("{}{}{}{}", f.texto, if f.viva { "*" } else { "" }, if f.nuevos > 0 { format!("({})", f.nuevos) } else { String::new() }, if f.detalle.is_empty() { String::new() } else { format!(" — {}", f.detalle) })).collect::<Vec<_>>();
+            let filas = |m: slint::ModelRc<crate::Fila>| m.iter().map(|f| format!("{}{}{}{}", f.texto, if f.viva { "*" } else { "" }, if f.nuevos > 0 { format!("({})", f.nuevos) } else if f.sin_leer { "•".into() } else { String::new() }, if f.detalle.is_empty() { String::new() } else { format!(" — {}", f.detalle) })).collect::<Vec<_>>();
             let campos: Vec<_> = d.get_campos().iter().map(|c| format!("{}|{}|{}|{}", c.tipo, c.id, c.texto, c.valor)).collect();
             let mensajes: Vec<_> = d.get_mensajes().iter().map(|m| format!("{}: {}{}{}{}", m.autor, m.texto, if m.archivo.is_empty() { String::new() } else { format!("{{{}|{}x{}}}", m.archivo, m.foto.size().width, m.foto.size().height) }, if m.cita.is_empty() { String::new() } else { format!(" <{}>", m.cita) }, if m.reacciones.row_count() == 0 { String::new() } else { format!(" [{}]", m.reacciones.iter().map(|c| format!("{} {}", c.emoji, c.n)).collect::<Vec<_>>().join("   ")) })).collect();
             let s: Vec<_> = d.get_servidores().iter().map(|s| format!("{}({})", s.nombre, s.nuevos)).collect();
             let mi_cara = { let r = d.get_mi_cara(); let i = d.invoke_retrato(r.clone(), 36, 36, 18, 0); format!("{}|{}", r, i.size().width) };
-            println!("{}", serde_json::json!({"pantalla": d.get_pantalla().as_str(), "aviso": d.get_aviso().as_str(), "error": d.get_error_entrada().as_str(), "lista": filas(d.get_lista()), "miembros": filas(d.get_miembros()),
+            let m = v.global::<Menu>();
+            let menu: Vec<_> = m.get_l().iter().filter(|_| m.get_abierto()).map(|c| format!("{}{}", c.texto, if c.marcada { " ✓" } else { "" })).collect();
+            let hallados: Vec<_> = d.get_hallados().iter().map(|h| format!("{}: {}|{}|{}", h.autor, h.texto, h.donde, h.id)).collect();
+            let previas: Vec<_> = d.get_lista().iter().chain(d.get_miembros().iter()).filter(|f| !f.previa.is_empty()).map(|f| format!("{}: {}", f.texto, f.previa)).collect();
+            let mut todo = serde_json::json!({"pantalla": d.get_pantalla().as_str(), "aviso": d.get_aviso().as_str(), "error": d.get_error_entrada().as_str(), "lista": filas(d.get_lista()), "miembros": filas(d.get_miembros()),
                 "servidores": s, "titulo": d.get_titulo().as_str(), "pista": d.get_pista().as_str(), "escribiendo": d.get_escribiendo().as_str(), "mensajes": mensajes, "dialogo": d.get_dialogo(), "dialogoTitulo": d.get_dialogo_titulo().as_str(), "campos": campos, "temas": d.get_campos().iter().find(|c| c.id == "temas").map(|c| c.opciones.iter().map(|o| o.to_string()).collect::<Vec<_>>()),
                 "borrador": d.get_borrador().as_str(), "adjuntos": d.get_adjuntos().as_str(), "grabando": d.get_grabando(), "nota": format!("{}|{:.2}|{}", d.get_nota_suena(), d.get_nota_p(), d.get_nota_t()), "duraciones": d.get_mensajes().iter().filter(|m| m.nota).map(|m| d.invoke_dura(m.ruta, 0).to_string()).collect::<Vec<_>>(),
                 "miCara": mi_cara, "extra": {"ritmo": CUADROS.lock().unwrap().clone(), "nombrado": d.get_mensajes().iter().last().is_some_and(|m| m.nombrado), "carasBot": d.get_miembros().iter().find(|m| m.texto == "RespawnIA").map(|m| d.invoke_retrato(m.cara, 36, 36, 18, 0).size().width), "vistas": d.get_mensajes().iter().filter(|m| !m.v_url.is_empty()).map(|m| format!("{}|{}|{}|{}", m.v_url, m.v_sitio, m.v_titulo, m.v_foto.size().width)).collect::<Vec<_>>(), "susurro": d.get_hay_susurro(), "destacado": d.get_destacado().as_str(), "editando": d.get_editando().as_str(), "principio": d.get_principio(), "adjuntos": d.get_lista_adjuntos().iter().map(|a| format!("{}|{}", a.nombre, a.foto.size().width)).collect::<Vec<_>>(), "grande": format!("{}|{}", d.get_grande(), d.get_grande_foto().size().width), "botones": d.get_mensajes().iter().last().map(|m| format!("{}|{}", m.uso, m.botones.iter().map(|b| b.texto.to_string()).collect::<Vec<_>>().join(","))), "color": d.invoke_retrato(d.get_mi_cara(), 36, 36, 18, 0).to_rgba8().map(|b| { let p = b.as_slice()[18 * 36 + 18]; format!("{},{},{}", p.r, p.g, p.b) }), "nueva": d.get_version_nueva().as_str(), "fallo": d.get_actualizar_error().as_str(), "tiempo": d.get_llamada_tiempo().as_str(), "aqui": d.get_llamada_aqui(), "volumen": d.get_hablantes().iter().map(|h| h.volumen).collect::<Vec<_>>(), "corona": d.get_miembros().iter().find(|m| m.corona).map(|m| m.texto.to_string()), "corte": d.get_mensajes().iter().find(|m| m.corte).map(|m| m.texto.to_string())}, "iconoServidor": d.get_servidores().iter().next().map(|s| s.cara.to_string()), "conFondo": d.get_fondo().size().width > 0, "llamada": if d.get_en_llamada() { d.get_llamada_estado().to_string() } else { String::new() }, "entrante": d.get_entrante().as_str(), "puedeLlamar": d.get_puede_llamar(),
-                "videos": d.get_videos().iter().map(|v| format!("{} {}x{}", v.nombre, v.foto.size().width, v.foto.size().height)).collect::<Vec<_>>(), "hablantes": d.get_hablantes().iter().map(|h| format!("{}{}{}{}", h.nombre, if h.unido { "+" } else { "" }, if h.habla { "!" } else { "" }, if h.mudo { "-" } else { "" })).collect::<Vec<_>>(), "sinConexion": d.get_sin_conexion()}));
+                "videos": d.get_videos().iter().map(|v| format!("{} {}x{}", v.nombre, v.foto.size().width, v.foto.size().height)).collect::<Vec<_>>(), "hablantes": d.get_hablantes().iter().map(|h| format!("{}{}{}{}", h.nombre, if h.unido { "+" } else { "" }, if h.habla { "!" } else { "" }, if h.mudo { "-" } else { "" })).collect::<Vec<_>>(), "sinConexion": d.get_sin_conexion()});
+            for (k, x) in [("menu", serde_json::json!(menu)), ("panel", d.get_panel().as_str().into()), ("hallados", serde_json::json!(hallados)), ("previas", serde_json::json!(previas)), ("cargando", d.get_cargando_chat().into()), ("pendientes", d.get_mensajes().iter().filter(|m| m.pendiente).count().into())] {
+                todo[k] = x;
+            }
+            println!("{todo}");
             return Some(());
         }
         "salir" => drop(slint::quit_event_loop()),

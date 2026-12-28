@@ -10,3 +10,6 @@ lto = "thin"
 codegen-units = 4
 strip = true
 panic = "abort"
+
+[profile.dev]
+debug = false

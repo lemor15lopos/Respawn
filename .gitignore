@@ -7,3 +7,4 @@ node_modules/
 activar_bot.sql
 *.jks
 programa/
+.temp/

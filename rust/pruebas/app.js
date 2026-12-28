@@ -40,7 +40,7 @@ probar(async s => {
   await ana.formulario("abrir:canal", { nombre: "avisos", tipo: "2" }, "canal-crear"); await ana.formulario("abrir:canal", { nombre: "sala", tipo: "1" }, "canal-crear");
   await ana.formulario("abrir:categoria", { nombre: "Zona" }, "categoria-crear");
   await bru.hasta("canales nuevos al momento", v => ["avisos", "sala", "Zona"].every(x => v.lista.includes(x)));
-  await ana.di("fila sala"); await bru.hasta("se ve quién está en el canal de voz", v => v.lista.includes("ana* — Hablando")); await bru.di("fila sala");
+  await ana.di("fila sala"); await bru.hasta("se ve quién está en el canal de voz", v => v.lista.includes("ana* — Hablando")); await bru.di("llamada mudo"); await bru.di("fila sala");
   await ana.hasta("voz en el servidor", v => v.hablantes.includes("bru+!"), 12000); await bru.di("llamada colgar"); await ana.hasta("ana sigue sola", v => v.llamada && v.hablantes.length === 1); await ana.di("llamada colgar");
   await bru.hasta("ya nadie habla", v => !v.lista.some(x => x.includes("Hablando")));
   await bru.di("fila avisos"); await bru.hasta("anuncios: no puede escribir", v => v.pista.includes("moderadores"));
@@ -58,7 +58,7 @@ probar(async s => {
   await bru.di("mensaje responder uno"); await bru.di("enviar respuesta"); await ana.hasta("respuesta con cita", v => v.mensajes.includes("bru: respuesta <ana: uno>"));
   const id = (await sql("select id from public.messages where content='uno'"))[0].id;
   await bru.di(`pulsar reaccion:${id}:🔥`); await ana.hasta("reacción", v => v.mensajes.includes("ana: uno [🔥 1]"));
-  await ana.di("mensaje menu uno"); await ana.hasta("menú del mensaje", v => v.dialogo && v.campos.some(c => c.startsWith("area|texto"))); await ana.di("campo texto=dos"); await ana.di("pulsar editar:" + id);
+  await ana.di("menu mensaje uno"); await ana.hasta("menú del mensaje", v => ["Responder", "Editar", "Fijar en el canal", "Borrar el mensaje"].every(x => v.menu.includes(x))); await ana.foto("21-menu"); await ana.di("elige Editar"); await ana.hasta("editar desde el menú", v => v.extra.editando === String(id) && !v.menu.length); await ana.di(`corregir ${id} dos`);
   await bru.hasta("edición", v => v.mensajes.some(m => m.startsWith("ana: dos (editado)")));
   await bru.di("escribe"); await ana.hasta("está escribiendo", v => v.escribiendo === "bru está escribiendo…"); await ana.hasta("deja de escribir", v => v.escribiendo === "", 5000);
   const icono = path.join(__dirname, "../app/ui/icono.png"), nota = path.join(SALIDA, "nota.txt"); fs.writeFileSync(nota, "hola");
@@ -70,8 +70,9 @@ probar(async s => {
   await bru.hasta("llega la nota de voz", v => v.mensajes.at(-1).includes("▶ nota-de-voz.ogg")); const nota1 = (await sql("select id from public.messages where file_name='nota-de-voz.ogg'"))[0].id;
   await bru.hasta("la nota enseña su duración", v => /^0:0\d$/.test(v.duraciones[0])); await bru.foto("14-nota");
   await bru.di("oir nota-de-voz"); await bru.hasta("se reproduce", v => v.nota.startsWith("true|0.")); await bru.di("oir nota-de-voz"); await bru.hasta("se pausa", v => v.nota.startsWith("false|0.")); await bru.di("saltar 0.6"); await bru.hasta("salta a un punto", v => +v.nota.split("|")[1] >= 0.6); await bru.hasta("y termina", v => v.nota === "false|0.00|0:00", 6000);
-  await ana.formulario("abrir:chat", { busca: "respue" }, "buscar-mensajes"); await ana.hasta("buscador", v => v.campos.some(c => c.includes("respuesta")) && !v.campos.some(c => c.includes("toma")));
-  await ana.di("pulsar fijar:" + nota1); await espera(300); await ana.di("pulsar fijados"); await ana.hasta("fijados", v => v.dialogoTitulo === "Mensajes fijados" && v.campos.length === 1 && v.campos[0].includes("ana"));
+  await ana.di("pulsar abrir:chat"); await ana.hasta("panel de búsqueda", v => v.panel === "buscar"); await ana.di("hallar respue"); await ana.hasta("buscador", v => v.hallados.length === 1 && v.hallados[0].startsWith("bru: respuesta|")); await ana.foto("22-buscar");
+  await ana.di("hallar de:ana tiene:foto"); await ana.hasta("filtros al buscar", v => v.hallados.length === 1 && v.hallados[0].startsWith("ana: mira esto")); await ana.di("hallar todo respue"); await ana.hasta("en todo el servidor", v => v.hallados.length === 1);
+  await ana.di("pulsar fijar:" + nota1); await espera(300); await ana.di("pulsar fijados"); await ana.hasta("fijados", v => v.panel === "fijados" && v.hallados.length === 1 && v.hallados[0].startsWith("ana"));
   await ana.di("tema " + icono); await ana.hasta("imagen de fondo", v => v.conFondo); await ana.di("cerrar"); await espera(200); await ana.foto("8-fondo");
   await ana.di("pulsar abrir:tema"); await ana.hasta("personalizar", v => v.dialogoTitulo === "Personalizar"); await ana.foto("9-personalizar"); await ana.di("pulsar fondo-quitar"); await ana.hasta("quitar fondo", v => !v.conFondo);
   const elige = async t => { await ana.di("pulsar abrir:tema"); const v = await ana.hasta("tema " + t, v => v.temas?.length > 10); await ana.di("pulsar tema-poner:" + v.temas.indexOf(t) / 5); await espera(400); };

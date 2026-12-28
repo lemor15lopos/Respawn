@@ -442,6 +442,10 @@ create table if not exists public.reactions(
   emoji text not null check (char_length(emoji) between 1 and 12 and emoji !~ '[[:alnum:][:space:]<>&"]'),
   unique(message_id,user_id,emoji)
 );
+do $$ begin
+  alter table public.reactions drop constraint if exists reactions_emoji_check;
+  alter table public.reactions add constraint reactions_emoji_check check (char_length(emoji) between 1 and 12 and (emoji !~ '[[:alnum:][:space:]<>&"]' or emoji ~ ('^[0-9#*]' || chr(65039) || '?' || chr(8419) || '$')));
+end $$;
 create index if not exists reactions_canal on public.reactions(channel_id);
 alter table public.reactions enable row level security;
 revoke all on public.reactions from anon, authenticated;
@@ -1188,9 +1192,12 @@ begin
   perform public.bot_ok(k);
   select coalesce(case when x.user_id=public.bot() then (x.card->>'by')::uuid end,x.user_id),x.channel_id,ch.server_id into u,c,s from public.messages x join public.channels ch on ch.id=x.channel_id where x.id=m;
   if s is null or u=public.bot() or public.is_staff(s,u) then return; end if;
+  perform pg_advisory_xact_lock(hashtextextended(s::text||u::text,0));
   select username into q from public.profiles where id=u;
   delete from public.messages where id=m;
   if not exists(select 1 from public.members where server_id=s and user_id=u) then return; end if;
+  -- Una ráfaga cuenta como un solo aviso
+  if exists(select 1 from public.warnings w where w.server_id=s and w.user_id=u and w.at>now()-interval '1 minute') then return; end if;
   perform public.bot_say(k,c,'⚠️ @'||q||', mensaje borrao. Motivo: '||left(bot_punish.reason,100)||'. '||public.bot_sanction(s,u,bot_punish.reason)||'.');
 end $$;
 create or replace function public.bot_can(s uuid,u uuid) returns void language plpgsql security definer stable set search_path='' as $$
@@ -1648,6 +1655,13 @@ grant execute on function public.bot_run(uuid,text), public.bot_press(bigint,tex
 commit;
 do $$ begin create extension if not exists pg_net; exception when others then raise notice 'Activa pg_net en Database > Extensions'; end $$;
 do $$ begin create extension if not exists pg_cron; exception when others then raise notice 'Activa pg_cron en Database > Extensions'; end $$;
+-- Lo último de cada conversación privada, para la lista de mensajes. Manda la RLS de quien llama
+create or replace function public.last_messages() returns table(channel_id uuid,id bigint,user_id uuid,content text,file_name text,file_type text,created_at timestamptz)
+  language sql stable security invoker set search_path='' as $$
+  select c.id,m.id,m.user_id,left(m.content,400),m.file_name,m.file_type,m.created_at from public.channels c
+    cross join lateral (select * from public.messages x where x.channel_id=c.id order by x.id desc limit 1) m where c.server_id is null $$;
+revoke execute on function public.last_messages() from public, anon;
+grant execute on function public.last_messages() to authenticated;
 -- Cifras para la página de presentación: solo totales, nunca quién. «Activas» = con la sesión renovada en la última hora
 create or replace function public.site_stats() returns json language plpgsql security definer stable set search_path='' as $$
 declare a int := 0;

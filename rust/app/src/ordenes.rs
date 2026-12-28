@@ -1,5 +1,5 @@
 //! Sugerencias mientras se escribe: @personas, :emojis y /comandos.
-use crate::{emojis::{llano, todos}, Fila, Hecho};
+use crate::{emojis::{encontrar, llano}, Fila, Hecho};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -72,7 +72,7 @@ pub fn sugerir(t: &str, n: i32, gente: impl Iterator<Item = Fila>, l: &[Orden]) 
         return de_orden(t, antes, l);
     }
     a_medias(antes, ':').filter(|x| x.1.chars().count() > 1).map_or(vec![], |(i, q)| {
-        todos().filter(|x| x.1.starts_with(&llano(q))).take(8).map(|x| opcion(antes.len() - i, format!("{} ", x.0), format!("{}  {}", x.0, x.1), "", "", false)).collect()
+        encontrar(q).into_iter().take(8).map(|x| opcion(antes.len() - i, format!("{} ", x.0), format!("{}  {}", x.0, x.1), "", "", false)).collect()
     })
 }
 pub fn completar(t: &str, n: i32, f: &Fila) -> Hecho {

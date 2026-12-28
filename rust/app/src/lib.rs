@@ -4,10 +4,13 @@ mod actualizar;
 mod animaciones;
 mod archivos;
 mod caras;
+mod chats;
 mod datos;
 mod emojis;
 mod estado;
+mod juegos;
 mod llamadas;
+mod menus;
 mod ordenes;
 #[cfg(feature = "prueba")]
 mod prueba;
@@ -44,13 +47,17 @@ fn cambiar_borrador(d: &Datos, viejo: &str, nuevo: &str) {
 }
 /// Devuelve al cuadro lo que no se pudo enviar.
 fn devolver(d: &Datos, canal: &str, t: String) {
-    if d.get_canal() == canal {
-        if d.get_borrador().is_empty() {
-            d.set_borrador(t.into());
-        }
-    } else if !t.is_empty() {
-        BORRADORES.with_borrow_mut(|b| b.entry(canal.into()).or_insert(t.into()).len());
+    if t.is_empty() {
+        return;
     }
+    let junta = |b: &str| if b.is_empty() { t.clone() } else { format!("{t}\n{b}") }.into();
+    if d.get_canal() == canal {
+        return d.set_borrador(junta(&d.get_borrador()));
+    }
+    BORRADORES.with_borrow_mut(|b| {
+        let x = junta(b.get(canal).map_or("", |x| x));
+        b.insert(canal.into(), x);
+    });
 }
 
 #[derive(Clone)]
@@ -172,8 +179,12 @@ fn conectar(v: &Ventana, bus: &Bus) {
     d.on_completar(|t, n, f| ordenes::completar(&t, n, &f));
     emojis::cargar();
     let _ = std::fs::remove_dir_all(archivos::temporal());
-    d.on_emojis(|q, _| {
-        let l: Vec<Grupo> = emojis::buscar(&q).into_iter().map(|(t, l)| Grupo { titulo: t.into(), l: slint::ModelRc::new(slint::VecModel::from(l.into_iter().map(Into::into).collect::<Vec<slint::SharedString>>())) }).collect();
+    let rapidas = |d: &Datos| d.set_rapidas(slint::ModelRc::new(slint::VecModel::from(emojis::rapidas().into_iter().map(Into::into).collect::<Vec<slint::SharedString>>())));
+    rapidas(&d);
+    d.on_emoji_fila(|t, n| emojis::filas("", n.max(1) as usize).iter().position(|x| x.0 == t.as_str()).unwrap_or(0) as i32);
+    d.on_emoji_nombre(|e| emojis::todos().find(|x| x.0 == e.as_str()).map_or("", |x| x.1).into());
+    d.on_emojis(|q, n| {
+        let l: Vec<Grupo> = emojis::filas(&q, n.max(1) as usize).into_iter().map(|(t, l)| Grupo { titulo: t.into(), l: slint::ModelRc::new(slint::VecModel::from(l.into_iter().map(Into::into).collect::<Vec<slint::SharedString>>())) }).collect();
         slint::ModelRc::new(slint::VecModel::from(l))
     });
     d.on_animada(|r, f, _| animaciones::actual(&r).unwrap_or(f));
@@ -182,7 +193,15 @@ fn conectar(v: &Ventana, bus: &Bus) {
         let l = SITIOS.with_borrow(|s| s.iter().filter(|f| emojis::llano(&format!("{} {}", f.texto, f.detalle)).contains(&q)).take(30).cloned().collect::<Vec<_>>());
         slint::ModelRc::new(slint::VecModel::from(l))
     });
-    d.on_emoji_usado(|e| emojis::usado(&e));
+    let w = v.as_weak();
+    d.on_emoji_usado(move |e| {
+        emojis::usado(&e);
+        if let Some(v) = w.upgrade() {
+            rapidas(&v.global::<Datos>());
+        }
+    });
+    let b = bus.clone();
+    v.global::<Menu>().on_pide(move |t, i| b.enviar(Accion::Menu(t.into(), i.into())));
     let b = bus.clone();
     d.on_quitar_adjunto(move |i| b.enviar(Accion::QuitarAdjunto(i as usize)));
     let b = bus.clone();
@@ -210,8 +229,15 @@ fn conectar(v: &Ventana, bus: &Bus) {
     actualizar::conectar(v);
     let b = bus.clone();
     d.on_mensaje(move |q, i| b.enviar(Accion::Mensaje(q.into(), i.into())));
-    let b = bus.clone();
-    d.on_pulsar(move |i| b.enviar(Accion::Pulsar(i.into(), FORMULARIO.with_borrow(|f| f.clone()))));
+    let (b, w) = (bus.clone(), v.as_weak());
+    d.on_pulsar(move |i| {
+        let mut f = FORMULARIO.with_borrow(|f| f.clone());
+        if let Some(v) = w.upgrade().filter(|_| i == "hallar") {
+            let d = v.global::<Datos>();
+            f.extend([("busca".into(), d.get_hallar().into()), ("todo".into(), if d.get_hallar_todo() { "1" } else { "0" }.into())]);
+        }
+        b.enviar(Accion::Pulsar(i.into(), f));
+    });
     let w = v.as_weak();
     d.on_campo_texto(move |i, t| anotar(&w, i, t.into()));
     let w = v.as_weak();

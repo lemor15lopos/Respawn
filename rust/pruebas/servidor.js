@@ -83,6 +83,7 @@ const almacen = new Map(), usuarios = new Map(), sockets = new Set(), presentes 
       if (u.pathname === "/auth/v1/signup") return fin(200, sesion(await alta(b.data.username)));
       if (u.pathname === "/auth/v1/logout") return fin(200, {});
       const uid = /^Bearer t:(.+)$/.exec(req.headers.authorization || "")?.[1];
+      if (u.pathname === "/prueba/cortar") { sockets.forEach(s => s.terminate()); return fin(200, {}); }
       if (u.pathname === "/prueba/sql") { const r = (await d.query(b.q, b.p)).rows; await reparte(); return fin(200, r); }
       if (!u.pathname.startsWith("/rest/v1/")) return fin(404, { message: "no existe " + u.pathname });
       const r = await rest(uid, req.method, u.pathname.slice(9), u.searchParams, b);
@@ -91,20 +92,24 @@ const almacen = new Map(), usuarios = new Map(), sockets = new Set(), presentes 
     } catch (e) { if (process.env.VER) console.log(req.method, req.url, e.message); fin(400, { message: e.message }); }
   });
   new wsServer({ server: srv }).on("connection", s => {
-    s.temas = new Map(); sockets.add(s);
+    s.temas = new Map(); s.cupos = new Map(); sockets.add(s);
     const fuera = t => { const k = s.temas.get(t); s.temas.delete(t); if (k && presentes.get(t)?.delete(k)) for (const o of sockets) if (o.temas.has(t)) manda(o, t, "presence_diff", { joins: {}, leaves: { [k]: { metas: [{}] } } }); };
     s.on("close", () => { sockets.delete(s); [...s.temas.keys()].forEach(fuera); });
     s.on("message", x => {
       const m = JSON.parse(x), t = m.topic, p = m.payload;
       if (m.event === "heartbeat") return manda(s, t, "phx_reply", { status: "ok", response: {} }, m.ref);
       if (m.event === "phx_join") {
-        s.temas.set(t, p.config.presence?.key || randomUUID());
+        s.temas.set(t, p.config.presence?.key || randomUUID()); s.cupos.set(t, { n: 5, t: Date.now(), ref: m.ref });
         manda(s, t, "phx_reply", { status: "ok", response: { postgres_changes: p.config.postgres_changes || [] } }, m.ref);
         return manda(s, t, "presence_state", Object.fromEntries([...(presentes.get(t) || [])].map(([k, v]) => [k, { metas: [v] }])));
       }
       if (m.event === "phx_leave") return fuera(t);
       if (m.event === "broadcast") for (const o of sockets) if (o !== s && o.temas.has(t)) manda(o, t, "broadcast", p);
-      if (m.event === "presence" && p.event === "track") {
+      if (m.event === "presence" && s.temas.has(t)) { // como el de verdad: más de 5 anuncios en 30 s y cierra la sala
+        const c = s.cupos.get(t), ya = Date.now(); c.n = Math.min(5, c.n + (ya - c.t) / 6000) - 1; c.t = ya;
+        if (c.n < 0) { console.log("cierra " + t); manda(s, t, "phx_close", {}, c.ref); return fuera(t); }
+      }
+      if (m.event === "presence" && p.event === "track" && s.temas.has(t)) {
         if (!presentes.has(t)) presentes.set(t, new Map());
         presentes.get(t).set(s.temas.get(t), p.payload);
         for (const o of sockets) if (o.temas.has(t)) manda(o, t, "presence_diff", { joins: { [s.temas.get(t)]: { metas: [p.payload] } }, leaves: {} });

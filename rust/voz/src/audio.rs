@@ -13,7 +13,8 @@ use std::{
 };
 use tokio::sync::broadcast;
 
-pub type Trama = Arc<[u8]>;
+/// Paquete de Opus y su momento, en muestras.
+pub type Trama = (Arc<[u8]>, u64);
 pub const HZ: u32 = 48_000;
 pub const PASO: usize = 480;
 const LLENO: usize = PASO * 6;
@@ -30,6 +31,7 @@ pub struct Mesa {
     pub mudo: AtomicBool,
     pub sordo: AtomicBool,
     pub sin_micro: AtomicBool,
+    pub habla_mudo: AtomicBool,
     fin: AtomicBool,
     nivel: AtomicU32,
     pistas: Mutex<HashMap<String, Pista>>,
@@ -127,7 +129,7 @@ where
             }
             let _ = tx.send(v);
         },
-        |e| eprintln!("micrófono: {e}"),
+        |e| otra_vez("micrófono", e),
         None,
     )
 }
@@ -153,7 +155,7 @@ fn salida<T: SizedSample + FromSample<f32>>(d: &cpal::Device, c: StreamConfig, m
                 t.fill(T::from_sample(s));
             }
         },
-        |e| eprintln!("altavoz: {e}"),
+        |e| otra_vez("altavoz", e),
         None,
     )
 }
@@ -167,15 +169,22 @@ macro_rules! segun {
     };
 }
 
-/// Quita el eco y el ruido de tramas de 10 ms.
+/// Se ha desconectado un aparato: se vuelve a abrir el que haya.
+fn otra_vez(que: &str, e: cpal::Error) {
+    eprintln!("{que}: {e}");
+    CAMBIOS.fetch_add(1, Relaxed);
+}
+
+/// Quita el eco y el ruido de tramas de 10 ms e iguala el volumen de la voz.
 pub struct Limpieza {
     eco: Option<aec3::pipelines::linear::LinearPipeline>,
     ruido: limpia::Limpia,
+    fuerza: f32,
 }
 impl Default for Limpieza {
     fn default() -> Self {
         let f = aec3::nodes::audio::AudioFormat::ten_ms(HZ, 1);
-        Self { eco: aec3::pipelines::linear::builder(f, f).build().ok(), ruido: Default::default() }
+        Self { eco: aec3::pipelines::linear::builder(f, f).build().ok(), ruido: Default::default(), fuerza: 1.0 }
     }
 }
 impl Limpieza {
@@ -191,7 +200,20 @@ impl Limpieza {
                 x.copy_from_slice(&y);
             }
         }
-        self.ruido.pasar(x, MODO.load(Relaxed).into());
+        let modo = MODO.load(Relaxed);
+        self.ruido.pasar(x, modo.into());
+        if modo > 0 {
+            self.igualar(x);
+        }
+    }
+    /// Sube despacio a quien se oye bajo y baja deprisa a quien se oye fuerte.
+    fn igualar(&mut self, x: &mut [f32]) {
+        let r = (x.iter().map(|s| s * s).sum::<f32>() / x.len() as f32).sqrt();
+        if r > 0.006 {
+            let meta = (0.1 / r).clamp(0.5, 5.0);
+            self.fuerza += (meta - self.fuerza) * if meta < self.fuerza { 0.04 } else { 0.004 };
+        }
+        x.iter_mut().for_each(|s| *s = limitar(*s * self.fuerza));
     }
 }
 
@@ -199,23 +221,39 @@ struct Codificador {
     opus: OpusEncoder,
     junta: Vec<f32>,
     sale: broadcast::Sender<Trama>,
+    tiempo: u64,
+    abierto: u32,
+    callado: u32,
 }
 impl Codificador {
     fn new(sale: broadcast::Sender<Trama>) -> Option<Self> {
         let mut opus = OpusEncoder::new(HZ as i32, 1, Application::Voip).ok()?;
         opus.bitrate_bps = 40_000;
-        Some(Self { opus, junta: vec![], sale })
+        opus.use_inband_fec = true;
+        opus.packet_loss_perc = 5;
+        Some(Self { opus, junta: vec![], sale, tiempo: 0, abierto: 0, callado: 0 })
+    }
+    fn abre(&mut self, x: &[f32]) -> bool {
+        let (t, u) = (TECLA.load(Relaxed), f32::from_bits(UMBRAL.load(Relaxed)));
+        let si = if t > 0 { pulsada(t) } else { pico(x) >= u };
+        self.abierto = if si { 25 } else { self.abierto.saturating_sub(1) };
+        self.abierto > 0
     }
     fn pasar(&mut self, mesa: &Mesa, x: &[f32]) {
-        let mudo = mesa.mudo.load(Relaxed);
+        let mudo = !self.abre(x) || mesa.mudo.load(Relaxed);
         let antes = f32::from_bits(mesa.nivel.load(Relaxed));
         mesa.nivel.store(if mudo { 0.0 } else { pico(x).max(antes * 0.85) }.to_bits(), Relaxed);
         self.junta.extend(x.iter().map(|s| if mudo { 0.0 } else { *s }));
         if self.junta.len() >= PASO * 2 {
-            let mut b = [0u8; 1275];
-            if let Ok(n) = self.opus.encode(&self.junta, PASO * 2, &mut b) {
-                let _ = self.sale.send(b[..n].into());
+            self.callado = if mudo { self.callado + 1 } else { 0 };
+            // En silencio basta un paquete por segundo.
+            if self.callado < 5 || self.callado % 50 == 0 {
+                let mut b = [0u8; 1275];
+                if let Ok(n) = self.opus.encode(&self.junta, PASO * 2, &mut b) {
+                    let _ = self.sale.send((b[..n].into(), self.tiempo));
+                }
             }
+            self.tiempo += PASO as u64 * 2;
             self.junta.clear();
         }
     }
@@ -224,6 +262,41 @@ impl Codificador {
 static ELEGIDOS: Mutex<(String, String)> = Mutex::new((String::new(), String::new()));
 static CAMBIOS: AtomicU32 = AtomicU32::new(0);
 static MODO: AtomicU32 = AtomicU32::new(1);
+static TECLA: AtomicU32 = AtomicU32::new(0);
+static UMBRAL: AtomicU32 = AtomicU32::new(0);
+
+/// Tecla que hay que mantener para hablar (0: ninguna) y volumen mínimo para que se oiga (0: siempre).
+pub fn hablar(tecla: u32, umbral: f32) {
+    TECLA.store(tecla, Relaxed);
+    UMBRAL.store(umbral.to_bits(), Relaxed);
+}
+#[cfg(windows)]
+pub fn pulsada(t: u32) -> bool {
+    // SAFETY: solo consulta el estado de una tecla.
+    unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(t as i32) < 0 }
+}
+#[cfg(windows)]
+pub fn nombre_tecla(t: u32) -> String {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyNameTextW, MapVirtualKeyW, MAPVK_VK_TO_VSC_EX};
+    if let Some(n) = [(4, "botón central del ratón"), (5, "botón 4 del ratón"), (6, "botón 5 del ratón")].iter().find(|x| x.0 == t) {
+        return n.1.into();
+    }
+    let mut b = [0u16; 64];
+    // SAFETY: el búfer es local y lleva su tamaño.
+    let n = unsafe {
+        let c = MapVirtualKeyW(t, MAPVK_VK_TO_VSC_EX);
+        GetKeyNameTextW(((c & 0xff) << 16 | if c >> 8 > 0 { 1 << 24 } else { 0 }) as i32, &mut b)
+    };
+    if n > 0 { String::from_utf16_lossy(&b[..n as usize]) } else { format!("tecla {t}") }
+}
+#[cfg(not(windows))]
+pub fn pulsada(_: u32) -> bool {
+    true
+}
+#[cfg(not(windows))]
+pub fn nombre_tecla(_: u32) -> String {
+    String::new()
+}
 
 /// 0: no quita nada; 1: quita el ruido; 2: deja solo la voz de quien habla.
 pub fn limpiar(modo: u32) {
@@ -291,6 +364,10 @@ pub fn escuchar(tx: mpsc::Sender<Vec<f32>>) -> Option<Option<Stream>> {
     Some(None)
 }
 
+/// Los aparatos que tocaría usar ahora: cambia al enchufar unos cascos o elegir otros en Windows.
+fn firma() -> [Option<String>; 2] {
+    [micro(), altavoz()].map(|d| d.and_then(|d| d.id().ok()).map(|i| i.to_string()))
+}
 fn real(mesa: Arc<Mesa>, mut cod: Codificador) {
     let (mut tx, mut rx) = mpsc::channel();
     let mut cambios = CAMBIOS.load(Relaxed);
@@ -299,10 +376,16 @@ fn real(mesa: Arc<Mesa>, mut cod: Codificador) {
     mesa.sin_micro.store(e.is_none(), Relaxed);
     let mut limpia = Limpieza::default();
     let mut junta: Vec<f32> = vec![];
+    let (mut puestos, mut mirado, mut fuerte) = (firma(), Instant::now(), 0u32);
     while !mesa.fin.load(Relaxed) {
         let n = CAMBIOS.load(Relaxed);
-        if n != cambios {
+        let mira = mirado.elapsed() > Duration::from_secs(2);
+        if mira {
+            mirado = Instant::now();
+        }
+        if mira && (n != cambios || e.is_none() || _s.is_none() || firma() != puestos) {
             cambios = n;
+            puestos = firma();
             drop((_s.take(), e.take()));
             (tx, rx) = mpsc::channel();
             _s = abrir_salida(&mesa);
@@ -330,6 +413,11 @@ fn real(mesa: Arc<Mesa>, mut cod: Codificador) {
                 limpia.suena(&r);
             }
             limpia.pasar(&mut junta[i..i + PASO]);
+            if mesa.mudo.load(Relaxed) && pico(&junta[i..i + PASO]) > 0.08 { fuerte += 2 } else { fuerte = fuerte.saturating_sub(1) }
+            if fuerte > 160 {
+                fuerte = 0;
+                mesa.habla_mudo.store(true, Relaxed);
+            }
             cod.pasar(&mesa, &junta[i..i + PASO]);
             i += PASO;
         }

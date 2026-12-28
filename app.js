@@ -40,7 +40,7 @@ if(!window.supabase || !window.CONFIG || CONFIG.url.includes("SU-PROYECTO")){
 
 function iniciar(){
 const db = supabase.createClient(CONFIG.url, CONFIG.key);
-let srv, tel, huellaVoz="", refresco, yo, canal=null, vista="amigos", vivo, sala=null, turno=0, pendientes=[], grabadora=null;
+let srv, tel, huellaVoz="", refresco, yo, canal=null, vista="amigos", vivo, avisador, caidas=0, sala=null, turno=0, pendientes=[], grabadora=null;
 let respuesta=null, hayMas=false, cargando=false, visto=0, conectado=false, amistades=null, amistadesEn=0;
 let servidores=[], indice=new Map();   // indice: canal -> fila de channels
 const perfiles=new Map(), enLinea=new Map(), sinLeer=new Map(), mensajes=new Map(), adjuntos=new Map(), borradores=new Map(), citados=new Map(), escribiendo=new Map();
@@ -264,8 +264,8 @@ async function huella(id){
 }
 const quienHabla = id => enVoz.get(huellas.get(id))||[];
 async function anunciar(){
-  if(!vivo) return; if(yo.status==="invisible") return vivo.untrack();
-  const c=tel.canal(), voz=c&&indice.get(c)?.server_id?await huella(c):null; vivo.track({estado:yo.status,voz});
+  if(!vivo) return; if(yo.status==="invisible") return avisador.decir(null);
+  const c=tel.canal(), voz=c&&indice.get(c)?.server_id?await huella(c):null; avisador.decir({estado:yo.status,voz});
 }
 
 async function entrar(){
@@ -287,7 +287,21 @@ async function entrar(){
     db.from("reactions").select("id").limit(1).then(r=>{ hayReacciones=!r.error; }),
     db.from("blocks").select("blocked").then(r=>{ hayBloqueos=!r.error; for(const x of r.data||[]) bloqueados.add(x.blocked); })]);
   await ponerAlDia();
-  vivo=db.channel("vivo",{config:{presence:{key:yo.id}}});
+  enVivo();
+  const cambios=db.channel("servidores");
+  for(const table of ["channels","categories","members","roles","member_roles","channel_roles"])
+    cambios.on("postgres_changes",{event:"*",schema:"public",table},refrescar);
+  cambios.subscribe();
+  if(hayReacciones) db.channel("reacciones")
+    .on("postgres_changes",{event:"INSERT",schema:"public",table:"reactions"},p=>{ if(mensajes.has(p.new.message_id)) cargarPerfiles([p.new.user_id]).then(()=>{ apuntar(p.new); pintarReacciones(p.new.message_id); }); })
+    .on("postgres_changes",{event:"DELETE",schema:"public",table:"reactions"},p=>{ for(const [m,x] of reacciones) if(x.delete(p.old.id)) return pintarReacciones(m); }).subscribe();
+  pintarRail();
+  const ultimo=guardado.leer("ultimo:"+yo.id,null);
+  if(ultimo && indice.has(ultimo) && ancha()) irA(ultimo); else pintarLista();
+  verInvitacion();
+}
+function enVivo(){
+  const ch=vivo=db.channel("vivo",{config:{presence:{key:yo.id}}}); avisador=anunciador(ch);
   vivo.on("presence",{event:"sync"},()=>{
       enLinea.clear(); enVoz.clear(); enLinea.set(BOT,"online");
       for(const [id,x] of Object.entries(vivo.presenceState())){
@@ -302,20 +316,11 @@ async function entrar(){
     .on("postgres_changes",{event:"DELETE",schema:"public",table:"messages"},p=>quitar(p.old.id))
     .on("postgres_changes",{event:"*",schema:"public",table:"friendships"},()=>{ amistades=null; pintarLista(); })
     .subscribe(s=>{
-      if(s==="SUBSCRIBED"){ anunciar(); $("#conexion").hidden=true; if(conectado) recuperar(); conectado=true; }
-      else if(conectado) $("#conexion").hidden=false;
+      if(vivo!==ch) return;
+      if(s==="SUBSCRIBED"){ caidas=0; avisador.otra(); anunciar(); $("#conexion").hidden=true; if(conectado) recuperar(); conectado=true; return; }
+      if(conectado) $("#conexion").hidden=false;
+      if(s==="CLOSED"){ vivo=null; avisador.parar(); db.removeChannel(ch); setTimeout(enVivo,espera(caidas++)); } // supabase-js no vuelve solo si le cierran la sala
     });
-  const cambios=db.channel("servidores");
-  for(const table of ["channels","categories","members","roles","member_roles","channel_roles"])
-    cambios.on("postgres_changes",{event:"*",schema:"public",table},refrescar);
-  cambios.subscribe();
-  if(hayReacciones) db.channel("reacciones")
-    .on("postgres_changes",{event:"INSERT",schema:"public",table:"reactions"},p=>{ if(mensajes.has(p.new.message_id)) cargarPerfiles([p.new.user_id]).then(()=>{ apuntar(p.new); pintarReacciones(p.new.message_id); }); })
-    .on("postgres_changes",{event:"DELETE",schema:"public",table:"reactions"},p=>{ for(const [m,x] of reacciones) if(x.delete(p.old.id)) return pintarReacciones(m); }).subscribe();
-  pintarRail();
-  const ultimo=guardado.leer("ultimo:"+yo.id,null);
-  if(ultimo && indice.has(ultimo) && ancha()) irA(ultimo); else pintarLista();
-  verInvitacion();
 }
 addEventListener("offline",()=>{ if(yo) $("#conexion").hidden=false; });
 addEventListener("online",()=>{ if(yo){ $("#conexion").hidden=true; recuperar(); } });

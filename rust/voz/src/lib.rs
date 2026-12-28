@@ -6,7 +6,7 @@ pub mod sonidos;
 mod video;
 
 use audio::{Audio, Mesa, Trama};
-pub use audio::{aparatos, elegir, limpiar};
+pub use audio::{aparatos, elegir, hablar, limpiar, nombre_tecla, pulsada};
 pub use video::{captura, Calidad, Cuadro, Pintor, Que};
 use video::{Emisor, Receptor, TramaV};
 use opus_pure::{OpusDecoder, MAX_PACKET_SAMPLES};
@@ -14,7 +14,7 @@ use serde_json::{json, Value};
 use std::{
     collections::HashMap,
     net::SocketAddr,
-    sync::{atomic::Ordering::Relaxed, Arc},
+    sync::{atomic::Ordering::Relaxed, Arc, Mutex},
     time::{Duration, Instant},
 };
 use str0m::{
@@ -43,9 +43,14 @@ pub struct Llamada {
     pub ses: String,
     audio: Audio,
     pares: HashMap<String, UnboundedSender<Value>>,
+    /// Identificador de la sesión de cada persona: si cambia, ha empezado de cero.
+    sesiones: HashMap<String, String>,
+    redes: Redes,
     avisos: UnboundedSender<Aviso>,
     video: Arc<Emisor>,
 }
+/// Milisegundos de ida y vuelta y parte de los paquetes que se pierde.
+type Redes = Arc<Mutex<HashMap<String, (u32, f32)>>>;
 impl Drop for Llamada {
     fn drop(&mut self) {
         self.apagar(Que::Cam);
@@ -54,7 +59,7 @@ impl Drop for Llamada {
 }
 impl Llamada {
     pub fn new(ses: String, avisos: UnboundedSender<Aviso>, pintor: Pintor) -> Self {
-        Self { ses, audio: Audio::abrir(), pares: HashMap::new(), avisos, video: Emisor::new(pintor) }
+        Self { ses, audio: Audio::abrir(), pares: HashMap::new(), sesiones: HashMap::new(), redes: Default::default(), avisos, video: Emisor::new(pintor) }
     }
     pub fn flujo(&self, q: Que) -> String {
         format!("{}-{}", if q == Que::Cam { "cam" } else { "pan" }, self.ses)
@@ -83,15 +88,30 @@ impl Llamada {
         }
         let (tx, rx) = unbounded_channel();
         self.pares.insert(ses.into(), tx);
-        let p = Par { yo: self.ses.clone(), ses: ses.into(), educado: self.ses.as_str() < ses, mesa: self.audio.mesa.clone(), avisos: self.avisos.clone(), pistas: HashMap::new(), mid: None, unido: false, video: self.video.clone(), mids: [None; 2], nuevos: [None; 2], flujos: HashMap::new(), receptores: HashMap::new(), pide: HashMap::new() };
+        let p = Par { yo: self.ses.clone(), ses: ses.into(), educado: self.ses.as_str() < ses, mesa: self.audio.mesa.clone(), avisos: self.avisos.clone(), redes: self.redes.clone(), pistas: HashMap::new(), mid: None, unido: false, video: self.video.clone(), mids: [None; 2], nuevos: [None; 2], flujos: HashMap::new(), receptores: HashMap::new(), pide: HashMap::new() };
         tokio::spawn(p.vivir(rx, self.audio.tramas.subscribe()));
     }
     pub fn recibir(&mut self, ses: &str, senal: Value) {
+        let id = senal["desc"]["sdp"].as_str().and_then(|s| s.lines().find_map(|l| l.strip_prefix("o="))).and_then(|o| o.split_whitespace().nth(1)).map(String::from);
+        if let Some(id) = id {
+            let otra = self.sesiones.get(ses).is_some_and(|v| *v != id);
+            if otra {
+                self.quitar(ses);
+                let _ = self.avisos.send(Aviso::Estado { ses: ses.into(), unido: false });
+                // Quien ofrece empieza también de nuevo y no contesta a lo anterior.
+                if self.ses.as_str() > ses {
+                    return self.par(ses);
+                }
+            }
+            self.sesiones.insert(ses.into(), id);
+        }
         self.par(ses);
         let _ = self.pares[ses].send(senal);
     }
     pub fn quitar(&mut self, ses: &str) {
         self.pares.remove(ses);
+        self.sesiones.remove(ses);
+        self.redes.lock().unwrap().remove(ses);
         self.audio.mesa.quitar(ses);
     }
     pub fn mudo(&self, v: bool) {
@@ -108,6 +128,13 @@ impl Llamada {
     }
     pub fn sin_micro(&self) -> bool {
         self.audio.mesa.sin_micro.load(Relaxed)
+    }
+    /// Si se ha hablado con el micrófono silenciado desde la última vez.
+    pub fn habla_mudo(&self) -> bool {
+        self.audio.mesa.habla_mudo.swap(false, Relaxed)
+    }
+    pub fn red(&self, ses: &str) -> Option<(u32, f32)> {
+        self.redes.lock().unwrap().get(ses).copied()
     }
 }
 
@@ -167,6 +194,7 @@ struct Par {
     educado: bool,
     mesa: Arc<Mesa>,
     avisos: UnboundedSender<Aviso>,
+    redes: Redes,
     pistas: HashMap<Mid, Pista>,
     mid: Option<Mid>,
     unido: bool,
@@ -217,6 +245,12 @@ impl Par {
                     self.pide.entry(d.mid).or_insert_with(Instant::now);
                 }
             }
+            Event::PeerStats(s) => {
+                let ms = s.selected_candidate_pair.as_ref().and_then(|p| p.current_round_trip_time).or(s.rtt);
+                if let Some(ms) = ms {
+                    self.redes.lock().unwrap().insert(self.ses.clone(), (ms.as_millis() as u32, s.ingress_loss_fraction.unwrap_or(0.0)));
+                }
+            }
             Event::IceConnectionStateChange(s) => self.estado(matches!(s, IceConnectionState::Connected | IceConnectionState::Completed)),
             Event::MediaAdded(m) if m.kind == MediaKind::Audio => {
                 self.mid.get_or_insert(m.mid);
@@ -230,7 +264,7 @@ impl Par {
                 let p = self.pistas.get_mut(&d.mid).unwrap();
                 let mut b = vec![0.0; MAX_PACKET_SAMPLES];
                 if !d.contiguous {
-                    if let Ok(n) = p.opus.decode(&[], 960, &mut b) {
+                    if let Ok(n) = p.opus.decode_fec(&d.data, 960, &mut b) {
                         self.mesa.meter(&p.clave, &b[..n]);
                     }
                 }
@@ -289,14 +323,26 @@ impl Par {
     }
 
     async fn vivir(mut self, mut ordenes: UnboundedReceiver<Value>, mut voz: broadcast::Receiver<Trama>) {
+        while self.intentar(&mut ordenes, &mut voz).await {
+            self.estado(false);
+            (self.mid, self.mids, self.nuevos) = (None, [None; 2], [None; 2]);
+            self.pistas.clear();
+            self.flujos.clear();
+            self.receptores.clear();
+            self.pide.clear();
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    }
+    /// Devuelve true si la conexión se ha estropeado y hay que empezar otra.
+    async fn intentar(&mut self, ordenes: &mut UnboundedReceiver<Value>, voz: &mut broadcast::Receiver<Trama>) -> bool {
         let mut video = self.video.tramas.subscribe();
         let mut quiere = self.video.quiere.subscribe();
-        let Ok(s) = UdpSocket::bind("0.0.0.0:0").await else { return };
+        let Ok(s) = UdpSocket::bind("0.0.0.0:0").await else { return true };
         let _ = socket2::SockRef::from(&s).set_recv_buffer_size(2 << 20);
         let _ = socket2::SockRef::from(&s).set_send_buffer_size(1 << 20);
-        let Ok(puerto) = s.local_addr().map(|a| a.port()) else { return };
+        let Ok(puerto) = s.local_addr().map(|a| a.port()) else { return true };
         let local = SocketAddr::new(ip_local().await.unwrap_or([127, 0, 0, 1].into()), puerto);
-        let mut rtc = Rtc::builder().clear_codecs().enable_opus(true, false).enable_h264(true).set_reordering_size_audio(4).build(Instant::now());
+        let mut rtc = Rtc::builder().clear_codecs().enable_opus(true, false).enable_h264(true).set_reordering_size_audio(4).set_stats_interval(Some(Duration::from_secs(2))).build(Instant::now());
         if let Ok(c) = Candidate::host(local, "udp") {
             rtc.add_local_candidate(c);
         }
@@ -309,7 +355,7 @@ impl Par {
         let mut buf = vec![0; 2000];
         let mut espera: Vec<Value> = vec![];
         let mut descrito = false;
-        let mut tiempo = 0u64;
+        let mut intentos = 0;
         let mut vigia = tokio::time::interval(Duration::from_secs(6));
         vigia.reset();
         loop {
@@ -320,12 +366,12 @@ impl Par {
                     Ok(Output::Event(e)) => self.evento(e),
                     Err(e) => {
                         eprintln!("llamada: {e}");
-                        return self.estado(false);
+                        return true;
                     }
                 }
             };
-            if !rtc.is_alive() {
-                return self.estado(false);
+            if !rtc.is_alive() || intentos > 3 {
+                return true;
             }
             if oferta.is_none() && descrito {
                 oferta = self.ajustar(&mut rtc);
@@ -350,8 +396,7 @@ impl Par {
                 }
                 _ = tokio::time::sleep_until(plazo.into()) => drop(rtc.handle_input(Input::Timeout(Instant::now()))),
                 t = voz.recv() => {
-                    tiempo += 960;
-                    let Ok(t) = t else { continue };
+                    let Ok((t, tiempo)) = t else { continue };
                     if !self.unido { continue }
                     let Some(w) = self.mid.and_then(|m| rtc.writer(m)) else { continue };
                     let Some(pt) = w.payload_params().next().map(|p| p.pt()) else { continue };
@@ -366,12 +411,15 @@ impl Par {
                 _ = vigia.tick() => {
                     match &oferta {
                         Some((sdp, _)) => self.senal(json!({"desc": {"type": "offer", "sdp": sdp}})),
-                        None if self.unido || self.educado => continue,
-                        None => oferta = self.ofrecer(&mut rtc, true),
+                        None if self.unido || self.educado => intentos = 0,
+                        None => {
+                            intentos += 1;
+                            oferta = self.ofrecer(&mut rtc, true);
+                        }
                     }
                 }
                 o = ordenes.recv() => {
-                    let Some(mut o) = o else { return };
+                    let Some(mut o) = o else { return false };
                     let sdp = o["desc"]["sdp"].as_str().unwrap_or_default();
                     match o["desc"]["type"].as_str() {
                         Some("offer") => {

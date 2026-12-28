@@ -1,4 +1,4 @@
-use crate::{archivos::{self, Foto}, caras::{self, Medida}, datos::*, llamadas::{huella, CALIDADES, EnLlamada, Entrante}, sistema, temas::{self, Aspecto, AJUSTES, COLORES, FUENTES}, texto::{enorme, rico}, Adjunto, Amigo, Bus, Campo, Datos, Chip, Fila, Ventana};
+use crate::{archivos::{self, Foto}, caras::{self, Medida}, chats::{self, Envio, Pagina, Traida}, datos::*, juegos, llamadas::{huella, CALIDADES, EnLlamada, Entrante}, sistema, temas::{self, Aspecto, AJUSTES, COLORES, FUENTES}, texto::{enorme, rico}, Adjunto, Amigo, Bus, Campo, Datos, Chip, Fila, Ventana};
 use chrono::Datelike;
 use nucleo::{
     api::Api,
@@ -17,16 +17,14 @@ use tokio::sync::mpsc::UnboundedSender;
 use voz::sonidos::Sonidos;
 
 const WEB: &str = "https://lemor15lopos.github.io/Respawn/";
-const PAGINA: usize = 50;
-const TOPE: usize = 250;
-const ESTADOS: [(&str, &str); 4] = [("online", "En línea"), ("ausente", "Ausente"), ("ocupado", "Ocupado"), ("invisible", "Invisible")];
+const TOPE: usize = 1000;
+pub const ESTADOS: [(&str, &str); 4] = [("online", "En línea"), ("ausente", "Ausente"), ("ocupado", "Ocupado"), ("invisible", "Invisible")];
 const TIPOS: [(&str, &str); 3] = [("texto", "Texto"), ("voz", "Voz"), ("anuncios", "Anuncios (solo escriben moderadores)")];
 const LENTO: [(i64, &str); 7] = [(0, "Desactivado"), (5, "5 segundos"), (10, "10 segundos"), (30, "30 segundos"), (60, "1 minuto"), (300, "5 minutos"), (3600, "1 hora")];
 const CADUCA: [(i64, &str); 4] = [(1, "1 hora"), (24, "1 día"), (168, "7 días"), (0, "Nunca")];
 const USOS: [(i64, &str); 4] = [(0, "Sin límite"), (1, "1 uso"), (10, "10 usos"), (100, "100 usos")];
 const ESTILOS: [(&str, &str); 3] = [("cristal", "Cristal"), ("madera", "Madera"), ("cuencos", "Cuencos")];
 const VOLUMEN: [(u32, &str); 5] = [(0, "Sin sonido"), (25, "Bajo"), (50, "Medio"), (75, "Alto"), (100, "Máximo")];
-const REACCIONES: [&str; 8] = ["👍", "❤️", "😂", "🔥", "😮", "😢", "👀", "🎉"];
 
 pub type Valores = HashMap<String, String>;
 pub enum Accion {
@@ -58,6 +56,14 @@ pub enum Accion {
     Encuadrar(&'static str, PathBuf),
     Tema(PathBuf),
     Probado(Option<Vec<f32>>),
+    Menu(String, String),
+    Pagina(String, Option<i64>, Traida),
+    Detalle(Box<Detalle>, Vec<Perfil>),
+    Ultimos(Vec<Ultimo>),
+    Mandado(Envio, Res<Vec<Mensaje>>),
+    Orden(String, String, String, Res<Value>),
+    Hallados(Res<(Vec<Mensaje>, Vec<Perfil>)>),
+    Tecla(Option<u32>),
 }
 
 pub struct App {
@@ -71,8 +77,23 @@ pub struct App {
     pub amistades: Vec<Amistad>,
     pub perfiles: HashMap<String, Perfil>,
     pub bloqueados: HashSet<String>,
-    pub linea: HashMap<String, String>,
+    pub linea: HashMap<String, Vivo>,
     pub detalle: Option<Detalle>,
+    pub detalles: HashMap<String, Detalle>,
+    pub paginas: Vec<(String, Pagina)>,
+    pub ultimos: HashMap<String, Ultimo>,
+    pub cargando: bool,
+    pub cargando_mas: bool,
+    pub por_marcar: usize,
+    pub no_leido: Option<String>,
+    pub salto: Option<i64>,
+    pub enviados: i64,
+    pub cola: UnboundedSender<Envio>,
+    pub juego: String,
+    jugando: Option<(u32, String)>,
+    mirado: Option<Instant>,
+    preguntado: bool,
+    cargado: Option<Instant>,
     pub canal: Option<String>,
     pub mensajes: Vec<Mensaje>,
     pub reacciones: Vec<Reaccion>,
@@ -87,18 +108,21 @@ pub struct App {
     pub adjuntos: Vec<PathBuf>,
     recorte: Option<(&'static str, PathBuf)>,
     borradores: HashMap<String, (Vec<PathBuf>, Option<i64>)>,
-    destapados: HashSet<i64>,
-    primer_nuevo: Option<i64>,
+    pub destapados: HashSet<i64>,
+    pub primer_nuevo: Option<i64>,
     pub fotos: HashMap<String, Option<Foto>>,
     pub pidiendo: HashSet<String>,
     vistas: HashMap<String, Option<archivos::Vista>>,
-    pub hablan: HashMap<String, String>,
     pub llamada: Option<EnLlamada>,
     grabadora: Option<voz::notas::Grabadora>,
     pub sonando: Option<(i64, Instant, f32)>,
     en_pausa: Option<(i64, f32)>,
     aparatos: (Vec<(String, String)>, Vec<(String, String)>),
     probando: bool,
+    pub mudo: bool,
+    pub sordo: bool,
+    pub mudo_antes: bool,
+    silencio: Option<chrono::DateTime<chrono::Local>>,
     seccion: std::sync::Mutex<&'static str>,
     aspecto: Aspecto,
     pub entrante: Option<Entrante>,
@@ -153,6 +177,9 @@ fn marcado(v: &Valores, k: &str) -> bool {
     v.get(k).is_some_and(|x| x == "1")
 }
 
+const ATAJOS: [(&str, &str); 21] = [("Moverte", ""), ("Ir a cualquier chat", "Ctrl + K"), ("Canal anterior o siguiente", "Alt + ↑ ↓"), ("Canal sin leer anterior o siguiente", "Alt + Mayús + ↑ ↓"), ("Servidor anterior o siguiente", "Ctrl + Alt + ↑ ↓"), ("Buscar", "Ctrl + F"), ("Marcar como leído y bajar del todo", "Esc"),
+    ("Escribir", ""), ("Editar tu último mensaje", "↑"), ("Línea nueva", "Mayús + Intro"), ("Mencionar a alguien", "@"), ("Buscar un emoji", ":"), ("Usar un comando", "/"), ("Pegar una imagen o un archivo", "Ctrl + V"),
+    ("Hablar", ""), ("Silenciar el micrófono", "Ctrl + Mayús + M"), ("Ensordecerte", "Ctrl + Mayús + D"), ("Respawn", ""), ("Pantalla completa", "F11"), ("Tus ajustes", "Ctrl + ,"), ("Esta lista", "Ctrl + /")];
 const MARCOS: [(&str, &str); 4] = [("ninguno", "Sin marco"), ("neon", "Neón"), ("fuego", "Fuego"), ("arcoiris", "Arcoíris")];
 pub struct C(pub String, pub String, pub String, pub String, pub bool, pub Vec<String>, pub i32);
 fn c(tipo: &str, id: impl Into<String>, texto: impl Into<String>) -> C {
@@ -193,11 +220,12 @@ fn lista<T: PartialEq>(id: &str, t: &str, l: &[(T, &str)], v: &T) -> C {
 
 impl App {
     pub fn new(api: Arc<Api>, bus: Bus, vivo: UnboundedSender<Orden>, voz: UnboundedSender<voz::Aviso>) -> Self {
+        let cola = chats::cola(api.clone(), bus.clone());
         Self {
-            api, bus, vivo, yo: Perfil::default(), guardado: Guardado::default(), servidores: vec![], canales: HashMap::new(), amistades: vec![],
-            perfiles: HashMap::new(), bloqueados: HashSet::new(), linea: HashMap::new(), detalle: None, canal: None, mensajes: vec![],
+            api, bus, vivo, cola, yo: Perfil::default(), guardado: Guardado::default(), servidores: vec![], canales: HashMap::new(), amistades: vec![],
+            perfiles: HashMap::new(), bloqueados: HashSet::new(), linea: HashMap::new(), detalle: None, detalles: HashMap::new(), paginas: vec![], ultimos: HashMap::new(), cargando: false, cargando_mas: false, por_marcar: 0, no_leido: None, salto: None, enviados: 0, juego: String::new(), jugando: None, mirado: None, preguntado: false, cargado: None, canal: None, mensajes: vec![],
             reacciones: vec![], escribiendo: HashMap::new(), avisado: None, respuesta: None, hay_mas: false, atento: true, aviso_hasta: None,
-            invitacion: None, refrescar: None, adjuntos: vec![], recorte: None, borradores: HashMap::new(), destapados: HashSet::new(), vistas: HashMap::new(), primer_nuevo: None, fotos: HashMap::new(), pidiendo: HashSet::new(), hablan: HashMap::new(), llamada: None, grabadora: None, sonando: None, en_pausa: None, aparatos: Default::default(), seccion: Default::default(), probando: false, aspecto: Aspecto::cargar(), entrante: None, voz, sonidos: Sonidos::default(),
+            invitacion: None, refrescar: None, adjuntos: vec![], recorte: None, borradores: HashMap::new(), destapados: HashSet::new(), vistas: HashMap::new(), primer_nuevo: None, fotos: HashMap::new(), pidiendo: HashSet::new(), llamada: None, grabadora: None, sonando: None, en_pausa: None, aparatos: Default::default(), seccion: Default::default(), probando: false, mudo: false, sordo: false, mudo_antes: false, silencio: None, aspecto: Aspecto::cargar(), entrante: None, voz, sonidos: Sonidos::default(),
         }
     }
     pub fn ui(&self, f: impl FnOnce(&Datos) + Send + 'static) {
@@ -237,14 +265,20 @@ impl App {
     }
     async fn cargar(&mut self) -> Res<()> {
         let id = self.api.yo().await.ok_or_else(|| Fallo("Sesión cerrada".into()))?;
-        let yo: Vec<Perfil> = self.api.leer("profiles", &[("id", &format!("eq.{id}"))]).await?;
-        let yo = yo.into_iter().next().ok_or_else(|| Fallo("Tu cuenta ya no existe".into()))?;
+        let igual = format!("eq.{id}");
+        let (por_nombre, por_sitio, solo) = ([("order", "name")], [("order", "position")], [("select", "blocked")]);
+        let yo = [("id", igual.as_str())];
+        let (yo, servidores, canales, amistades, bloqueos) = tokio::join!(self.api.leer::<Perfil>("profiles", &yo), self.api.leer::<Servidor>("servers", &por_nombre), self.api.leer::<Canal>("channels", &por_sitio),
+            self.api.leer::<Amistad>("friendships", &[]), self.api.leer::<Value>("blocks", &solo));
+        let yo = yo?.into_iter().next().ok_or_else(|| Fallo("Tu cuenta ya no existe".into()))?;
         self.guardado = std::fs::read(sistema::carpeta().join(format!("{id}.json"))).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         self.guardado.usar_voz();
         self.perfiles.insert(id.clone(), yo.clone());
-        self.indice().await?;
-        self.amigos().await?;
-        if let Ok(b) = self.api.leer::<Value>("blocks", &[("select", "blocked")]).await {
+        self.servidores = servidores?;
+        self.canales = canales?.into_iter().map(|c| (c.id.clone(), c)).collect();
+        self.amistades = amistades?;
+        self.traer_perfiles(self.amistades.iter().flat_map(|a| [a.requester.clone(), a.addressee.clone()]).collect::<Vec<_>>()).await?;
+        if let Ok(b) = bloqueos {
             self.bloqueados = b.iter().filter_map(|x| x["blocked"].as_str().map(Into::into)).collect();
         }
         self.yo = yo;
@@ -259,12 +293,15 @@ impl App {
             d.set_pantalla("app".into());
         });
         sistema::dentro(true);
+        self.cargado = Some(Instant::now());
+        self.pedir_ultimos();
         let ultimo = self.guardado.ultimo.clone();
         if self.canales.contains_key(&ultimo) {
             self.ir(&ultimo).await?;
         } else {
             self.pintar();
         }
+        self.adelantar();
         if let Some(i) = self.invitacion.take() {
             match i.strip_prefix("canal:") {
                 Some(c) => self.ir(c).await?,
@@ -274,7 +311,16 @@ impl App {
         Ok(())
     }
     pub fn anunciar(&self) {
-        let datos = (self.yo.status != "invisible").then(|| json!({"estado": self.yo.status, "voz": self.llamada.as_ref().filter(|l| self.canales.get(&l.canal).is_some_and(|c| c.server_id.is_some())).map(|l| huella(&l.canal))}));
+        let datos = (self.yo.status != "invisible").then(|| {
+            let mut d = json!({"estado": self.yo.status});
+            if let Some(l) = self.llamada.as_ref().filter(|l| self.canales.get(&l.canal).is_some_and(|c| c.server_id.is_some())) {
+                (d["voz"], d["mudo"], d["sordo"], d["directo"]) = (json!(huella(&l.canal)), json!(self.mudo), json!(self.sordo), json!(l.en_directo()));
+            }
+            for (k, v) in [("frase", &self.guardado.frase), ("juego", &self.juego)].into_iter().filter(|x| !x.1.is_empty()) {
+                d[k] = json!(v);
+            }
+            d
+        });
         let _ = self.vivo.send(Orden::Anunciar { canal: "vivo".into(), datos });
     }
     async fn indice(&mut self) -> Res<()> {
@@ -285,11 +331,8 @@ impl App {
     }
     pub async fn traer_perfiles(&mut self, ids: impl IntoIterator<Item = String>) -> Res<()> {
         let faltan: HashSet<String> = ids.into_iter().filter(|i| !self.perfiles.contains_key(i)).collect();
-        for t in faltan.into_iter().collect::<Vec<_>>().chunks(100) {
-            let p: Vec<Perfil> = self.api.leer("profiles", &[("id", &format!("in.({})", t.join(",")))]).await?;
-            self.perfiles.extend(p.into_iter().map(|p| (p.id.clone(), p)));
-        }
-        Ok(())
+        let l = chats::perfiles(&self.api, faltan).await?;
+        Ok(self.conocer(l))
     }
     async fn amigos(&mut self) -> Res<()> {
         self.amistades = self.api.leer("friendships", &[]).await?;
@@ -312,72 +355,18 @@ impl App {
     }
     fn contar(&mut self, m: &Mensaje) -> bool {
         self.guardado.visto = self.guardado.visto.max(m.id);
-        if m.user_id == self.yo.id || self.bloqueados.contains(&m.user_id) || (self.atento && self.canal.as_ref() == Some(&m.channel_id)) {
+        if m.user_id == self.yo.id || self.bloqueados.contains(&m.user_id) || (self.atento && self.canal.as_ref() == Some(&m.channel_id) && self.no_leido.is_none()) {
             return false;
         }
         *self.guardado.sin_leer.entry(m.channel_id.clone()).or_default() += 1;
+        if m.everyone || nombra(partir(&m.content).1, &self.yo.username) {
+            *self.guardado.menciones.entry(m.channel_id.clone()).or_default() += 1;
+        }
         true
     }
 
-    async fn abrir_servidor(&mut self, id: &str) -> Res<()> {
-        let Some(s) = self.servidores.iter().find(|s| s.id == id).cloned() else {
-            self.detalle = None;
-            return Ok(());
-        };
-        let f = format!("eq.{id}");
-        let q: &[(&str, &str)] = &[("server_id", &f)];
-        let qr: &[(&str, &str)] = &[("server_id", &f), ("order", "position.desc")];
-        let qc: &[(&str, &str)] = &[("server_id", &f), ("order", "position")];
-        let (roles, miembros, de, categorias, permitidos) = tokio::try_join!(
-            self.api.leer::<Rol>("roles", qr),
-            self.api.leer::<Miembro>("members", q),
-            self.api.leer::<RolDe>("member_roles", q),
-            self.api.leer::<Categoria>("categories", qc),
-            self.api.leer::<RolCanal>("channel_roles", &[]),
-        )?;
-        self.traer_perfiles(miembros.iter().map(|m| m.user_id.clone()).collect::<Vec<_>>()).await?;
-        self.detalle = Some(Detalle { s, yo: self.yo.id.clone(), roles, miembros, de, categorias, permitidos });
-        Ok(())
-    }
-    pub async fn ir(&mut self, id: &str) -> Res<()> {
-        let Some(c) = self.canales.get(id).cloned() else { return Err(Fallo("Ese chat ya no está disponible".into())) };
-        match &c.server_id {
-            Some(s) if self.detalle.as_ref().is_none_or(|d| d.s.id != *s) => self.abrir_servidor(s).await?,
-            None => {
-                self.detalle = None;
-                self.traer_perfiles(c.dm_a.iter().chain(&c.dm_b).cloned().collect::<Vec<_>>()).await?;
-            }
-            _ => {}
-        }
-        let otro = self.canal.as_deref() != Some(id);
-        if otro {
-            let viejo = self.canal.replace(id.into());
-            if let Some(v) = &viejo {
-                let _ = self.vivo.send(Orden::Dejar(format!("sala:{v}")));
-            }
-            self.guardar_borrador(viejo, id);
-            let _ = self.vivo.send(Orden::Unir { canal: format!("sala:{id}"), config: json!({"broadcast": {"self": false}, "presence": {"enabled": false}, "postgres_changes": [], "private": false}) });
-            self.escribiendo.clear();
-            self.fotos.clear();
-            self.destapados.clear();
-            self.primer_nuevo = None;
-            self.traer_ordenes(id, c.server_id.is_some());
-        }
-        self.mensajes.clear();
-        self.reacciones.clear();
-        let m = self.pagina(None).await?;
-        self.mensajes = m;
-        let nuevos = self.guardado.sin_leer.remove(id).unwrap_or(0) as usize;
-        if otro && nuevos > 0 {
-            self.primer_nuevo = self.mensajes.iter().rev().filter(|m| m.user_id != self.yo.id).take(nuevos).last().map(|m| m.id);
-        }
-        self.guardado.ultimo = id.into();
-        self.guardar();
-        self.pintar();
-        Ok(())
-    }
     /// Cada chat conserva su texto a medias, sus archivos y su respuesta.
-    fn guardar_borrador(&mut self, viejo: Option<String>, nuevo: &str) {
+    pub fn guardar_borrador(&mut self, viejo: Option<String>, nuevo: &str) {
         let (a, r) = (std::mem::take(&mut self.adjuntos), self.respuesta.take());
         if let Some(v) = viejo.clone().filter(|_| !a.is_empty() || r.is_some()) {
             self.borradores.insert(v, (a, r));
@@ -393,7 +382,7 @@ impl App {
             d.set_hay_susurro(false);
         });
     }
-    fn traer_ordenes(&self, id: &str, en_servidor: bool) {
+    pub fn traer_ordenes(&self, id: &str, en_servidor: bool) {
         self.ui(|_| crate::ORDENES.with_borrow_mut(|o| o.clear()));
         if !en_servidor {
             return;
@@ -469,41 +458,26 @@ impl App {
             }
         });
     }
-    async fn pagina(&mut self, antes: Option<i64>) -> Res<Vec<Mensaje>> {
-        let Some(id) = self.canal.clone() else { return Ok(vec![]) };
-        let canal = format!("eq.{id}");
-        let limite = PAGINA.to_string();
-        let menor = format!("lt.{}", antes.unwrap_or(i64::MAX));
-        let mut m: Vec<Mensaje> = self.api.leer("messages", &[("channel_id", &canal), ("id", &menor), ("order", "id.desc"), ("limit", &limite)]).await?;
-        self.hay_mas = m.len() == PAGINA;
-        m.reverse();
-        self.traer_perfiles(m.iter().map(|m| m.user_id.clone()).collect::<Vec<_>>()).await?;
-        if let (Some(a), Some(b)) = (m.first(), m.last()) {
-            let (a, b) = (format!("gte.{}", a.id), format!("lte.{}", b.id));
-            if let Ok(r) = self.api.leer::<Reaccion>("reactions", &[("channel_id", &canal), ("message_id", &a), ("message_id", &b)]).await {
-                self.reacciones.extend(r);
-            }
-        }
-        Ok(m)
-    }
-
     fn cerrar_chat(&mut self) {
         if let Some(v) = self.canal.take() {
             let _ = self.vivo.send(Orden::Dejar(format!("sala:{v}")));
+            self.guardar_pagina(&v);
             self.guardar_borrador(Some(v), "");
         }
+        self.cargando = false;
         self.mensajes.clear();
         self.reacciones.clear();
     }
 
-    fn pintar(&mut self) {
+    pub fn pintar(&mut self) {
         self.pintar_lateral();
         self.pintar_chat();
     }
     fn nuevos(&self, c: &str) -> i32 {
-        if self.guardado.silenciados.contains(c) { 0 } else { self.guardado.sin_leer.get(c).copied().unwrap_or(0) as i32 }
+        let de = if self.canales.get(c).is_some_and(|c| c.server_id.is_some()) { &self.guardado.menciones } else if self.callado(c) { return 0 } else { &self.guardado.sin_leer };
+        de.get(c).copied().unwrap_or(0) as i32
     }
-    fn persona(&self, id: &str, nuevos: i32, activo: bool, tono: Option<&str>) -> Fila {
+    pub fn persona(&self, id: &str, nuevos: i32, activo: bool, tono: Option<&str>) -> Fila {
         let p = self.perfiles.get(id).cloned().unwrap_or_default();
         Fila {
             tipo: "persona".into(),
@@ -517,18 +491,21 @@ impl App {
             nuevos,
             activo,
             viva: self.linea.contains_key(id),
-            estado: self.linea.get(id).map_or("no", |e| e).into(),
+            estado: self.linea.get(id).map_or("no", |v| &v.estado).into(),
+            previa: self.linea.get(id).map(|v| v.lema()).unwrap_or_default().into(),
             ..Default::default()
         }
     }
-    fn dm(&self, u: &str) -> Option<&Canal> {
+    pub fn dm(&self, u: &str) -> Option<&Canal> {
         self.canales.values().find(|c| c.server_id.is_none() && (c.dm_a.as_deref() == Some(u) || c.dm_b.as_deref() == Some(u)))
     }
-    fn pintar_lateral(&self) {
+    pub fn pintar_lateral(&self) {
         let fila = |tipo: &str, id: &str, texto: &str| Fila { tipo: tipo.into(), id: id.into(), texto: texto.into(), color: color("#8b91b3"), ..Default::default() };
-        let mut por: HashMap<&str, i32> = HashMap::new();
+        let pendiente = |c: &str| self.guardado.sin_leer.contains_key(c) && !self.callado(c);
+        let mut por: HashMap<&str, (i32, bool)> = HashMap::new();
         for c in self.canales.values() {
-            *por.entry(c.server_id.as_deref().unwrap_or("")).or_default() += self.nuevos(&c.id);
+            let x = por.entry(c.server_id.as_deref().unwrap_or("")).or_default();
+            *x = (x.0 + self.nuevos(&c.id), x.1 || pendiente(&c.id));
         }
         let actual = self.detalle.as_ref().map(|d| d.s.id.clone());
         let servidores: Vec<crate::Servidor> = self
@@ -539,87 +516,81 @@ impl App {
                 nombre: s.name.as_str().into(),
                 siglas: siglas(&s.name).into(),
                 cara: s.icon_path.as_deref().unwrap_or("").into(),
-                nuevos: por.get(s.id.as_str()).copied().unwrap_or(0),
+                nuevos: por.get(s.id.as_str()).map_or(0, |x| x.0),
+                sin_leer: por.get(s.id.as_str()).is_some_and(|x| x.1),
                 activo: actual.as_ref() == Some(&s.id),
             })
             .collect();
         let (mut l, mut gente) = (vec![], vec![]);
         if let Some(d) = &self.detalle {
-            let mut suyos: Vec<&Canal> = self.canales.values().filter(|c| c.server_id.as_ref() == Some(&d.s.id)).collect();
-            suyos.sort_by(|a, b| (a.position, &a.name).cmp(&(b.position, &b.name)));
-            let canal = |c: &&Canal| Fila { icono: c.icono().into(), nuevos: self.nuevos(&c.id), activo: self.canal.as_ref() == Some(&c.id), ..fila("canal", &c.id, c.nombre()) };
+            let canal = |c: &&Canal| Fila { icono: c.icono().into(), nuevos: self.nuevos(&c.id), sin_leer: pendiente(&c.id), activo: self.canal.as_ref() == Some(&c.id), apagada: self.guardado.silenciados.contains(&c.id), ..fila("canal", &c.id, c.nombre()) };
             let con_voces = |c: &&Canal| {
-                let h = if c.voz() { huella(&c.id) } else { String::new() };
                 let mut f = vec![canal(c)];
-                f.extend(self.hablan.iter().filter(|(u, v)| **v == h && self.perfiles.contains_key(*u)).map(|(u, _)| Fila { detalle: "Hablando".into(), ..self.persona(u, 0, false, None) }));
+                let h = huella(&c.id);
+                let mut voces: Vec<_> = self.linea.iter().filter(|(u, v)| v.voz.as_ref() == Some(&h) && self.perfiles.contains_key(*u)).map(|(u, v)| Fila { detalle: "Hablando".into(), mudo: v.mudo, sordo: v.sordo, directo: v.directo, ..self.persona(u, 0, false, None) }).collect();
+                voces.sort_by_key(|f| f.texto.to_lowercase());
+                f.append(&mut voces);
                 f
             };
-            l.extend(suyos.iter().filter(|c| c.category_id.is_none()).flat_map(con_voces));
-            for k in &d.categorias {
-                let cerrada = self.guardado.plegadas.contains(&k.id);
-                l.push(Fila { icono: if cerrada { "cerrada" } else { "abierta" }.into(), ..fila("titulo", &k.id, &k.name) });
-                l.extend(suyos.iter().filter(|c| c.category_id.as_ref() == Some(&k.id) && (!cerrada || self.nuevos(&c.id) > 0 || self.canal.as_ref() == Some(&c.id))).flat_map(con_voces));
+            for (k, suyos) in self.canales_de(d) {
+                let cerrada = k.is_some_and(|k| self.guardado.plegadas.contains(&k.id));
+                if let Some(k) = k {
+                    l.push(Fila { icono: if cerrada { "cerrada" } else { "abierta" }.into(), ..fila("titulo", &k.id, &k.name) });
+                }
+                l.extend(suyos.iter().filter(|c| !cerrada || pendiente(&c.id) || self.nuevos(&c.id) > 0 || self.canal.as_ref() == Some(&c.id)).flat_map(con_voces));
             }
             if d.puede("channels") {
                 l.push(Fila { icono: "mas".into(), ..fila("canal", "nuevo", "Canal o categoría") });
             }
             let mut hechos = HashSet::new();
-            for r in d.roles.iter().map(Some).chain([None]) {
-                let mut g: Vec<Fila> = vec![];
-                for m in &d.miembros {
-                    let suyo = r.is_none_or(|r| d.de.iter().any(|x| x.user_id == m.user_id && x.role_id == r.id));
-                    if suyo && hechos.insert(&m.user_id) {
-                        g.push(Fila { corona: d.s.owner == m.user_id, ..self.persona(&m.user_id, 0, false, d.roles_de(&m.user_id).next().map(|r| r.color.as_str())) });
-                    }
-                }
+            let quien = |u: &str| Fila { corona: d.s.owner == u, apagada: !self.linea.contains_key(u), ..self.persona(u, 0, false, d.roles_de(u).next().map(|r| r.color.as_str())) };
+            for (viva, r) in d.roles.iter().map(Some).chain([None]).map(|r| (true, r)).chain([(false, None)]) {
+                let mut g: Vec<Fila> = d.miembros.iter().filter(|m| self.linea.contains_key(&m.user_id) == viva && r.is_none_or(|r| d.de.iter().any(|x| x.user_id == m.user_id && x.role_id == r.id)) && hechos.insert(&m.user_id)).map(|m| quien(&m.user_id)).collect();
                 if !g.is_empty() {
-                    g.sort_by(|a, b| b.viva.cmp(&a.viva).then_with(|| a.texto.to_lowercase().cmp(&b.texto.to_lowercase())));
-                    gente.push(fila("titulo", "", &format!("{} — {}", r.map_or("Miembros", |r| &r.name), g.len())));
+                    g.sort_by_key(|f| f.texto.to_lowercase());
+                    gente.push(fila("titulo", "", &format!("{} — {}", if viva { r.map_or("En línea", |r| &r.name) } else { "Desconectados" }, g.len())));
                     gente.append(&mut g);
                 }
             }
         } else {
-            let mut amigos: Vec<Fila> = vec![];
             let pedidas = self.amistades.iter().filter(|a| !a.accepted).count();
             if pedidas > 0 {
                 l.push(fila("titulo", "", &format!("Solicitudes — {pedidas}")));
             }
-            for a in &self.amistades {
-                let o = a.otro(&self.yo.id);
-                if a.accepted {
-                    let dm = self.dm(o).map(|c| c.id.as_str()).unwrap_or("");
-                    amigos.push(self.persona(o, self.nuevos(dm), !dm.is_empty() && self.canal.as_deref() == Some(dm), None));
-                } else {
-                    let mia = a.addressee == self.yo.id;
-                    let t = if mia { "Quiere ser tu amigo" } else { "Solicitud enviada" };
-                    l.push(Fila { tipo: "persona".into(), detalle: t.into(), solicitud: a.id.to_string().into(), extra: if mia { "mia" } else { "" }.into(), ..self.persona(o, 0, false, None) });
-                }
+            for a in self.amistades.iter().filter(|a| !a.accepted) {
+                let mia = a.addressee == self.yo.id;
+                let t = if mia { "Quiere ser tu amigo" } else { "Solicitud enviada" };
+                l.push(Fila { tipo: "persona".into(), detalle: t.into(), solicitud: a.id.to_string().into(), extra: if mia { "mia" } else { "" }.into(), ..self.persona(a.otro(&self.yo.id), 0, false, None) });
             }
-            amigos.sort_by(|a, b| b.viva.cmp(&a.viva).then_with(|| a.texto.to_lowercase().cmp(&b.texto.to_lowercase())));
-            if amigos.is_empty() {
+            let (dms, resto) = self.directos();
+            if !dms.is_empty() {
+                l.push(fila("titulo", "", "Mensajes directos"));
+            }
+            l.extend(dms.iter().map(|(c, u, m)| Fila { previa: if m.user_id == self.yo.id { format!("Tú: {}", m.resumen()) } else { m.resumen() }.into(), cuando: m.cuando().into(), apagada: self.callado(&c.id), ..self.persona(u, self.nuevos(&c.id), self.canal.as_ref() == Some(&c.id), None) }));
+            let mut resto: Vec<Fila> = resto.into_iter().map(|u| self.persona(u, 0, self.dm(u).is_some_and(|c| self.canal.as_ref() == Some(&c.id)), None)).collect();
+            resto.sort_by_key(|f| (!f.viva, f.texto.to_lowercase()));
+            if !resto.is_empty() {
+                l.push(fila("titulo", "", &format!("{} — {}", if dms.is_empty() { "Amigos" } else { "Otros amigos" }, resto.len())));
+                l.append(&mut resto);
+            } else if dms.is_empty() {
                 l.push(fila("titulo", "", "Añade amigos con el botón +"));
-            }
-            for viva in [true, false] {
-                let g: Vec<Fila> = amigos.iter().filter(|a| a.viva == viva).cloned().collect();
-                if !g.is_empty() {
-                    l.push(fila("titulo", "", &format!("{} — {}", if viva { "En línea" } else { "Desconectados" }, g.len())));
-                    l.extend(g);
-                }
             }
         }
         let titulo = self.detalle.as_ref().map_or("Amigos".to_string(), |d| d.s.name.clone());
-        let (en, dm) = (self.detalle.is_some(), por.get("").copied().unwrap_or(0));
+        let (en, dm) = (self.detalle.is_some(), por.get("").map_or(0, |x| x.0));
         let (yo, tono) = (self.yo.nombre().to_string(), color(&self.yo.color));
-        let estado = ESTADOS[indice(&ESTADOS, &self.yo.status.as_str()) as usize].1;
+        let lema = Vivo { frase: self.guardado.frase.clone(), juego: self.juego.clone(), ..Default::default() }.lema();
+        let estado = if lema.is_empty() { ESTADOS[indice(&ESTADOS, &self.yo.status.as_str()) as usize].1.to_string() } else { lema };
         let presencia = if self.yo.status == "invisible" { "no".to_string() } else { self.yo.status.clone() };
         let (ss, sc, sg) = self.detalle.as_ref().map_or(Default::default(), |d| {
             let vivos = d.miembros.iter().filter(|m| self.linea.contains_key(&m.user_id)).count();
             (siglas(&d.s.name), d.s.icon_path.clone().unwrap_or_default(), format!("{vivos} en línea de {}", d.miembros.len()))
         });
         let mut amigos: Vec<Amigo> = self.amistades.iter().filter(|a| a.accepted).filter_map(|a| self.perfiles.get(a.otro(&self.yo.id))).map(|p| {
-            let e = self.linea.get(&p.id).map_or("no", |e| e);
+            let v = self.linea.get(&p.id).cloned().unwrap_or_else(|| Vivo { estado: "no".into(), ..Default::default() });
+            let e = v.estado.as_str();
             Amigo { id: p.id.as_str().into(), nombre: p.nombre().into(), letra: letra(p.nombre()).into(), color: color(&p.color), cara: p.cara().into(), marco: p.frame.as_str().into(), portada: p.portada().into(), tinte: color(&p.banner_color), estado: e.into(),
-                detalle: ESTADOS.iter().find(|x| x.0 == e).map_or("Desconectado", |x| x.1).into() }
+                detalle: if v.lema().is_empty() { ESTADOS.iter().find(|x| x.0 == e).map_or("Desconectado", |x| x.1).into() } else { v.lema().into() } }
         }).collect();
         amigos.sort_by_key(|a| (a.estado == "no", a.nombre.to_lowercase()));
         let vivos: Vec<_> = amigos.iter().filter(|a| a.estado != "no").collect();
@@ -667,13 +638,17 @@ impl App {
         }
         t
     }
-    fn puede_escribir(&self) -> Result<(), String> {
+    /// Hasta cuándo no se puede escribir en este servidor.
+    fn silenciado(&self) -> Option<chrono::DateTime<chrono::Local>> {
+        let m = self.detalle.as_ref()?.miembros.iter().find(|m| m.user_id == self.yo.id)?;
+        m.muted_until.as_deref().map(fecha).filter(|f| *f > chrono::Local::now())
+    }
+    pub fn puede_escribir(&self) -> Result<(), String> {
         let Some(c) = self.canal.as_ref().and_then(|c| self.canales.get(c)) else { return Err(String::new()) };
         match &self.detalle {
             Some(d) => {
-                let mudo = d.miembros.iter().find(|m| m.user_id == self.yo.id).and_then(|m| m.muted_until.as_deref()).map(fecha).filter(|f| *f > chrono::Local::now());
-                if let Some(f) = mudo {
-                    return Err(format!("Estás silenciado hasta las {}", f.format("%H:%M")));
+                if let Some(f) = self.silenciado() {
+                    return Err(f.format(if f.date_naive() == chrono::Local::now().date_naive() { "Estás silenciado hasta las %H:%M" } else { "Estás silenciado hasta el %d/%m a las %H:%M" }).to_string());
                 }
                 if (c.readonly || c.anuncios()) && !d.puede("messages") {
                     return Err("En este canal solo escriben los moderadores".into());
@@ -695,11 +670,13 @@ impl App {
     pub fn pintar_chat(&mut self) {
         self.pedir_fotos();
         self.pedir_vistas();
+        self.silencio = self.silenciado();
         let c = self.canal.as_ref().and_then(|c| self.canales.get(c));
         let (id, titulo, tema, icono) = c.map_or(Default::default(), |c| (c.id.clone(), self.titulo(c), c.topic.clone(), if c.server_id.is_some() { c.icono() } else { "amigos" }));
         let llamable = c.is_some_and(|c| c.server_id.is_some()) || self.puede_escribir().is_ok();
         let cara_chat = c.filter(|c| c.server_id.is_none()).map(|c| if c.dm_a.as_ref() == Some(&self.yo.id) { &c.dm_b } else { &c.dm_a }).and_then(|u| u.as_deref()).map(|u| self.persona(u, 0, false, None)).unwrap_or_default();
-        let (principio, modera) = (c.is_some() && !self.hay_mas, self.detalle.as_ref().is_some_and(|d| d.puede("messages")));
+        let cargando = self.cargando && self.mensajes.is_empty();
+        let (principio, modera) = (c.is_some() && !self.hay_mas && !cargando, self.detalle.as_ref().is_some_and(|d| d.puede("messages")));
         let hoy = chrono::Local::now().date_naive();
         let mut antes: Option<(&Mensaje, chrono::DateTime<chrono::Local>)> = None;
         let mut filas = Vec::with_capacity(self.mensajes.len());
@@ -765,20 +742,20 @@ impl App {
             let dia: slint::SharedString = dia.into();
             let seguido: bool = !nuevo && uso.is_empty() && cita.is_empty() && antes.as_ref().is_some_and(|a| a.0.user_id == m.user_id && (f - a.1).num_minutes() < 5);
             let nombrado: bool = m.user_id != self.yo.id && (m.everyone || nombra(partir(&m.content).1, &self.yo.username));
-            let fijado: bool = m.pinned;
+            let (fijado, pendiente): (bool, bool) = (m.pinned, m.pendiente);
             let cara: slint::SharedString = self.perfiles.get(&m.user_id).map_or("", |p| p.cara()).into();
             let marco: slint::SharedString = self.perfiles.get(&m.user_id).map_or("", |p| &p.frame).into();
             let nota: bool = m.es_nota() && !tapado;
             let ruta: slint::SharedString = if nota && m.file_size.unwrap_or(0) < 1_500_000 { m.file_path.as_deref().unwrap_or("") } else { "" }.into();
             let bot: bool = self.perfiles.get(&m.user_id).is_some_and(|p| p.is_bot);
-            filas.push(move |foto, v_foto| crate::Mensaje { v_url, v_sitio, v_titulo, v_texto, v_foto, archivo, gif, id, autor, letra, color: tono, hora, texto, cita, cita_id, autor_id, mio, corte, tapado, crudo, uso, dia, reacciones: ModelRc::new(VecModel::from(grupos)), botones: ModelRc::new(VecModel::from(botones)), seguido, nombrado, fijado, bot, cara, marco, nota, ruta, foto, rico: ricos, visto, oculto, enorme });
+            filas.push(move |foto, v_foto| crate::Mensaje { v_url, v_sitio, v_titulo, v_texto, v_foto, archivo, gif, id, autor, letra, color: tono, hora, texto, cita, cita_id, autor_id, mio, corte, tapado, crudo, uso, dia, reacciones: ModelRc::new(VecModel::from(grupos)), botones: ModelRc::new(VecModel::from(botones)), seguido, nombrado, fijado, bot, cara, marco, nota, ruta, foto, rico: ricos, visto, oculto, enorme, pendiente });
             antes = Some((m, f));
         }
         let (puede, pista) = match self.puede_escribir() {
             Ok(()) => (true, format!("Mensaje para {titulo}")),
             Err(e) => (false, e),
         };
-        let silenciado = self.guardado.silenciados.contains(&id);
+        let silenciado = self.callado(&id);
         let todos = self.detalle.as_ref().filter(|d| d.s.everyone_open || d.puede("messages")).map(|_| Fila { tipo: "persona".into(), texto: "Avisar a todo el canal".into(), detalle: "todos".into(), icono: "@".into(), color: color(&self.aspecto.tema.acento), viva: true, ..Default::default() });
         let gente: Vec<Fila> = match (&self.detalle, c) {
             (Some(d), _) => d.miembros.iter().map(|m| m.user_id.as_str()).collect(),
@@ -790,6 +767,7 @@ impl App {
             let filas: Vec<crate::Mensaje> = filas.into_iter().zip(fotos).map(|(f, i)| f(i.0.map(slint::Image::from_rgba8).unwrap_or_default(), i.1.map(slint::Image::from_rgba8).unwrap_or_default())).collect();
             poner_mensajes(d, filas);
             d.set_principio(principio);
+            d.set_cargando_chat(cargando);
             d.set_modera(modera);
             d.set_cara_chat(cara_chat);
             d.set_titulo(titulo.into());
@@ -873,9 +851,10 @@ impl App {
     }
     fn ajustes_avisos(&self) {
         self.mios("Sonidos y avisos", vec![c("titulo", "", "Sonidos"), lista("estilo", "Estilo", &ESTILOS, &self.guardado.sonido.estilo.as_str()), lista("fuerza", "Volumen", &VOLUMEN, &self.guardado.sonido.volumen),
+            con(casilla("mensajes", "Sonar al recibir mensajes", !self.guardado.sin_sonido), "Las llamadas suenan siempre."),
             c("titulo", "", "Al encender"), con(casilla("solo", sistema::AL_ARRANCAR, sistema::arranca_solo()), sistema::COMO_CERRAR), c("boton", "avisos-guardar", "Guardar y escuchar")]);
     }
-    fn cerrar_dialogo(&self) {
+    pub fn cerrar_dialogo(&self) {
         self.ui(|d| d.set_dialogo(false));
     }
     async fn unirse(&mut self, t: &str) -> Res<()> {
@@ -885,9 +864,18 @@ impl App {
         self.cerrar_dialogo();
         self.entrar_servidor(s.as_str().unwrap_or_default()).await
     }
+    pub async fn ir_a_servidor(&mut self, s: &str) -> Res<()> {
+        if !s.is_empty() {
+            return self.entrar_servidor(s).await;
+        }
+        self.detalle = None;
+        self.cerrar_chat();
+        Ok(self.pintar())
+    }
     async fn entrar_servidor(&mut self, id: &str) -> Res<()> {
-        self.abrir_servidor(id).await?;
-        let primero = self.canales.values().filter(|c| c.server_id.as_deref() == Some(id) && !c.voz()).min_by_key(|c| c.position).map(|c| c.id.clone());
+        self.abrir_servidor(id, false).await?;
+        let ultimo = self.guardado.ultimos.get(id).filter(|c| self.canales.get(*c).is_some_and(|c| c.server_id.as_deref() == Some(id))).cloned();
+        let primero = ultimo.or_else(|| self.canales.values().filter(|c| c.server_id.as_deref() == Some(id) && !c.voz()).min_by_key(|c| c.position).map(|c| c.id.clone()));
         match primero {
             Some(c) => self.ir(&c).await,
             None => {
@@ -897,10 +885,10 @@ impl App {
             }
         }
     }
-    async fn recargar(&mut self) -> Res<()> {
+    pub async fn recargar(&mut self) -> Res<()> {
         self.indice().await?;
         if let Some(id) = self.detalle.as_ref().map(|d| d.s.id.clone()) {
-            self.abrir_servidor(&id).await?;
+            self.abrir_servidor(&id, true).await?;
         }
         if self.canal.as_ref().is_some_and(|c| !self.canales.contains_key(c)) {
             self.cerrar_chat();
@@ -1061,7 +1049,7 @@ impl App {
         self.dentro_de("Rangos", "Rango", l);
     }
     fn retrato(&self, p: &Perfil, id: &str) -> C {
-        C("cara".into(), id.into(), letra(p.nombre()), p.cara().into(), false, vec![p.portada().into(), p.banner_color.clone(), p.color.clone(), p.frame.clone(), if id.is_empty() { self.linea.get(&p.id).map_or("no", |e| e).into() } else { String::new() }], 0)
+        C("cara".into(), id.into(), letra(p.nombre()), p.cara().into(), false, vec![p.portada().into(), p.banner_color.clone(), p.color.clone(), p.frame.clone(), if id.is_empty() { self.linea.get(&p.id).map_or("no", |v| &v.estado).into() } else { String::new() }], 0)
     }
     async fn ver_ficha(&mut self, u: &str) -> Res<()> {
         if !self.perfiles.is_empty() {
@@ -1083,7 +1071,11 @@ impl App {
             l.push(par(&quitar));
         }
         l.extend([texto("mote", "Nombre visible", &y.display_name), area("bio", "Sobre ti", &y.bio), lista("estado", "Estado", &ESTADOS, &y.status.as_str()), c("titulo", "", "Estilo"), lista("marco", "Marco de la foto", &MARCOS, &y.frame.as_str()),
-            tinte("color", "Color de tu nombre", &y.color), tinte("portada", "Color de la portada", &y.banner_color), c("boton", "yo-guardar", "Guardar cambios"), c("peligro", "salir", "Cerrar sesión")]);
+            tinte("color", "Color de tu nombre", &y.color), tinte("portada", "Color de la portada", &y.banner_color)]);
+        if cfg!(windows) {
+            l.extend([c("titulo", "", "Actividad"), con(casilla("jugar", "Enseñar a qué estoy jugando", self.guardado.jugar == Some(true)), "Lo ven tus amigos y la gente de tus servidores. Solo se mira el nombre del juego que tengas delante.")]);
+        }
+        l.extend([c("boton", "yo-guardar", "Guardar cambios"), c("peligro", "salir", "Cerrar sesión")]);
         self.mios("Mi perfil", l);
     }
     async fn poner_retrato(&mut self, que: &str, nueva: Option<PathBuf>, encuadre: (f32, f32, f32)) -> Res<()> {
@@ -1217,7 +1209,7 @@ impl App {
         self.dialogo(if self.detalle.is_some() { "Miembro" } else { "Perfil" }, vec![], 0, l);
     }
 
-    async fn pulsar(&mut self, id: &str, v: &Valores) -> Res<()> {
+    pub async fn pulsar(&mut self, id: &str, v: &Valores) -> Res<()> {
         let (orden, x) = id.split_once(':').unwrap_or((id, ""));
         let sid = self.detalle.as_ref().map(|d| d.s.id.clone()).unwrap_or_default();
         let igual = format!("eq.{x}");
@@ -1252,11 +1244,17 @@ impl App {
                     "avisos" => self.ajustes_avisos(),
                     "ir" => self.saltador(),
                     "chat" => {
-                        let Some(id) = self.canal.clone() else { return Ok(()) };
-                        let mudo = self.guardado.silenciados.contains(&id);
-                        self.dialogo("Chat", vec![], 0, vec![texto("busca", "Buscar en este chat", ""), c("boton", "buscar-mensajes", "Buscar"), c("flojo", "fijados", "Mensajes fijados"),
-                            c("flojo", format!("mudo:{id}"), if mudo { "Volver a avisar de este chat" } else { "Silenciar este chat" })]);
+                        if self.canal.is_some() {
+                            self.ui(|d| {
+                                d.set_hallados(ModelRc::default());
+                                d.set_hallar("".into());
+                                d.set_hallado_nota("Escribe y pulsa Intro. También vale «de:nombre» y «tiene:foto», «tiene:enlace» o «tiene:archivo».".into());
+                                d.set_panel("buscar".into());
+                            });
+                        }
                     }
+                    "frase" => self.dialogo("Tu estado", vec![], 0, vec![texto("frase", "Qué estás haciendo", &self.guardado.frase), c("nota", "", "Se ve debajo de tu nombre mientras estás conectado."), c("boton", "frase-guardar", "Guardar"), c("flojo", "frase-quitar", "Quitarlo")]),
+                    "atajos" => self.dialogo("Atajos de teclado", vec![], 0, ATAJOS.iter().map(|x| if x.1.is_empty() { c("titulo", "", x.0) } else { fila("", x.0, x.1, &["teclado"]) }).collect()),
                     "servidores" => self.dialogo("Servidores", vec![], 0, vec![texto("nombre", "Nombre del servidor nuevo", ""), c("boton", "servidor-crear", "Crear servidor"),
                         texto("enlace", "O pega un enlace de invitación", ""), c("boton", "unirse", "Unirme")]),
                     "amigo" => self.dialogo("Añadir amigo", vec![], 0, vec![texto("usuario", "Su nombre de usuario", ""), c("boton", "buscar", "Enviar solicitud")]),
@@ -1278,7 +1276,91 @@ impl App {
             }
             "unirse" => return self.unirse(valor(v, "enlace")).await,
             "aceptar-invitacion" => return self.unirse(&format!("{WEB}?invitacion={x}")).await,
-            "saltar" => return self.saltar(x.parse().unwrap_or(0)).await,
+            "saltar" => return self.saltar_a(x).await,
+            "menu" => return Ok(x.split_once(':').map_or((), |(t, i)| self.menu(t, i))),
+            "en" => {
+                let (s, o) = x.split_once(':').unwrap_or_default();
+                if s != sid {
+                    self.entrar_servidor(s).await?;
+                }
+                return Box::pin(self.pulsar(o, v)).await;
+            }
+            "vecino" => return self.vecino(x).await,
+            "servidor-vecino" => return self.servidor_vecino(x).await,
+            "canal-mover" => return self.mover_canal(x).await,
+            "hallar" => return self.hallar(Some(valor(v, "busca")), marcado(v, "todo")),
+            "fijados" => return self.hallar(None, false),
+            "leido" => {
+                let c = if x.is_empty() { self.canal.clone().unwrap_or_default() } else { x.into() };
+                self.leido(&c);
+                self.primer_nuevo = self.primer_nuevo.filter(|_| self.canal.as_ref() != Some(&c));
+                self.guardar();
+                return Ok(self.pintar());
+            }
+            "servidor-leido" => {
+                let l: Vec<String> = self.canales.values().filter(|c| c.server_id.as_deref() == Some(x)).map(|c| c.id.clone()).collect();
+                for c in l {
+                    self.leido(&c);
+                }
+                self.guardar();
+                return Ok(self.pintar_lateral());
+            }
+            "sin-leer" => return Ok(self.sin_leer_desde(x.parse().unwrap_or(0))),
+            "editando" => {
+                let x = x.to_string();
+                return Ok(self.ui(move |d| d.set_editando(x.into())));
+            }
+            "responder" => {
+                self.respuesta = x.parse().ok();
+                return Ok(self.pintar_chat());
+            }
+            "leer" => {
+                if let Some(m) = self.mensajes.iter().find(|m| m.id.to_string() == x) {
+                    sistema::decir(&crate::texto::hablado(partir(&m.content).1));
+                }
+                return Ok(());
+            }
+            "colgar" => return Ok(self.colgar().await),
+            "hablar" => return Box::pin(self.hacer(Accion::Fila("canal".into(), x.into()))).await,
+            "copiar-usuario" => {
+                if let Some(u) = self.perfiles.get(x).map(|p| p.username.clone()) {
+                    self.bus.copiar(u);
+                    self.avisar("Copiado");
+                }
+                return Ok(());
+            }
+            "estado" => {
+                let p: Vec<Perfil> = self.api.cambiar("profiles", &[("id", &format!("eq.{}", self.yo.id))], json!({"status": x})).await?;
+                if let Some(p) = p.into_iter().next() {
+                    self.perfiles.insert(p.id.clone(), p.clone());
+                    self.yo = p;
+                }
+                self.anunciar();
+                return Ok(self.pintar_lateral());
+            }
+            "frase-guardar" | "frase-quitar" => {
+                self.guardado.frase = if orden == "frase-quitar" { String::new() } else { valor(v, "frase").chars().filter(|c| !c.is_control()).take(60).collect() };
+                self.guardar();
+                self.anunciar();
+                self.pintar_lateral();
+                return Ok(self.cerrar_dialogo());
+            }
+            "plegar-todo" => {
+                let l: Vec<String> = self.detalle.iter().flat_map(|d| d.categorias.iter().map(|k| k.id.clone())).collect();
+                self.guardado.plegadas.extend(l);
+                self.guardar();
+                return Ok(self.pintar_lateral());
+            }
+            "rango" => {
+                let (r, u) = x.split_once(':').unwrap_or_default();
+                if self.detalle.as_ref().is_some_and(|d| d.roles_de(u).any(|y| y.id == r)) {
+                    self.api.borrar("member_roles", &[("user_id", &format!("eq.{u}")), ("role_id", &format!("eq.{r}"))]).await?;
+                } else {
+                    self.api.crear("member_roles", json!({"server_id": sid, "user_id": u, "role_id": r})).await.map(nada)?;
+                }
+                self.recargar().await?;
+                return Ok(self.menu("rangos", u));
+            }
             "bot-pulsa" => return self.pulsar_bot(x, None).await,
             "bot-form" => {
                 let r: serde_json::Map<String, Value> = v.iter().filter_map(|(k, t)| Some((k.strip_prefix("f:")?.to_string(), json!(t.trim())))).collect();
@@ -1475,10 +1557,22 @@ impl App {
                     self.perfiles.insert(p.id.clone(), p.clone());
                     self.yo = p;
                 }
+                if cfg!(windows) {
+                    self.guardado.jugar = Some(marcado(v, "jugar"));
+                    self.guardar();
+                    self.poner_juego();
+                }
                 self.anunciar();
+            }
+            "jugar" => {
+                self.guardado.jugar = Some(x == "si");
+                self.guardar();
+                self.poner_juego();
+                return Ok(self.cerrar_dialogo());
             }
             "avisos-guardar" => {
                 sistema::arrancar_solo(marcado(v, "solo"));
+                self.guardado.sin_sonido = !marcado(v, "mensajes");
                 self.guardado.sonido = Sonido { estilo: elegido(&ESTILOS, v, "estilo").into(), volumen: elegido(&VOLUMEN, v, "fuerza") };
                 self.guardar();
                 self.sonar("mensaje");
@@ -1490,6 +1584,8 @@ impl App {
                 let (micro, altavoz) = (de(&m, "micro"), de(&a, "altavoz"));
                 (self.guardado.micro, self.guardado.altavoz) = (micro, altavoz);
                 self.guardado.limpieza = LIMPIEZA[valor(v, "limpieza").parse::<usize>().unwrap_or(0).min(2)].0.into();
+                self.guardado.pulsar = valor(v, "modo") == "1";
+                self.guardado.umbral = valor(v, "umbral").parse().unwrap_or(0).min(100);
                 self.guardado.usar_voz();
                 self.guardar();
                 if orden == "voz-guardar" {
@@ -1509,6 +1605,26 @@ impl App {
                     tokio::time::sleep(Duration::from_secs(3)).await;
                     let x = tokio::task::spawn_blocking(move || g.terminar().and_then(|b| voz::notas::leer(&b))).await.ok().flatten();
                     bus.enviar(Accion::Probado(x));
+                });
+                return Ok(());
+            }
+            "voz-tecla" => {
+                self.guardado.pulsar = valor(v, "modo") == "1";
+                self.avisar("Pulsa la tecla que quieras usar (Esc para dejarla igual)");
+                let bus = self.bus.clone();
+                tokio::task::spawn_blocking(move || {
+                    let (fin, mut suelto) = (Instant::now() + Duration::from_secs(8), false);
+                    while Instant::now() < fin {
+                        std::thread::sleep(Duration::from_millis(15));
+                        // Los genéricos de Mayús, Ctrl y Alt van repetidos con los de cada lado.
+                        let t = (3..=254).filter(|t| !(16..=18).contains(t)).find(|t| voz::pulsada(*t));
+                        match t {
+                            None => suelto = true,
+                            Some(t) if suelto => return bus.enviar(Accion::Tecla((t != 27).then_some(t))),
+                            _ => {}
+                        }
+                    }
+                    bus.enviar(Accion::Tecla(None));
                 });
                 return Ok(());
             }
@@ -1575,14 +1691,6 @@ impl App {
                 }
                 return Ok(self.cerrar_dialogo());
             }
-            "buscar-mensajes" => {
-                let t = valor(v, "busca").to_string();
-                if t.chars().count() < 2 {
-                    return Err(Fallo("Escribe al menos 2 letras".into()));
-                }
-                return self.buscar(Some(&t)).await;
-            }
-            "fijados" => return self.buscar(None).await,
             "tema-guardar" => {
                 let t = &mut self.aspecto.tema;
                 for (k, _) in COLORES {
@@ -1665,6 +1773,7 @@ impl App {
             "fijar" => {
                 let si = self.mensajes.iter().any(|m| m.id.to_string() == x && !m.pinned);
                 self.api.rpc("pin_message", json!({"m": x.parse::<i64>().unwrap_or(0), "v": si})).await?;
+                self.avisar(if si { "Mensaje fijado" } else { "Ya no está fijado" });
                 return Ok(self.cerrar_dialogo());
             }
             "borrar" => {
@@ -1681,6 +1790,7 @@ impl App {
                     self.guardado.silenciados.insert(x.into());
                 }
                 self.guardar();
+                return Ok(self.pintar());
             }
             _ => return Ok(()),
         }
@@ -1729,28 +1839,6 @@ impl App {
         }
         self.dialogo("Personalizar", vec![], 0, l);
     }
-    async fn buscar(&mut self, t: Option<&str>) -> Res<()> {
-        let Some(id) = self.canal.clone() else { return Ok(()) };
-        let canal = format!("eq.{id}");
-        let patron = t.map(|t| format!("ilike.*{}*", t.replace(['*', '%', '\\'], "").replace('_', "\\_")));
-        let mut f = vec![("channel_id", canal.as_str()), ("order", "id.desc"), ("limit", "40")];
-        match &patron {
-            Some(p) => f.push(("content", p)),
-            None => f.push(("pinned", "is.true")),
-        }
-        let m: Vec<Mensaje> = self.api.leer("messages", &f).await?;
-        self.traer_perfiles(m.iter().map(|m| m.user_id.clone()).collect::<Vec<_>>()).await?;
-        let mut l = vec![];
-        if t.is_some() {
-            l.push(texto("busca", "Texto", t.unwrap_or_default()));
-            l.push(c("boton", "buscar-mensajes", "Buscar"));
-        }
-        l.extend(m.iter().filter(|m| !self.bloqueados.contains(&m.user_id)).map(|m| C("resultado".into(), format!("saltar:{}", m.id), format!("{} · {}", self.nombre(&m.user_id), fecha(&m.created_at).format("%d/%m/%Y %H:%M")), resumen(m), false, vec![], 0)));
-        if m.is_empty() {
-            l.push(c("nota", "", if t.is_some() { "No hay mensajes con ese texto." } else { "No hay mensajes fijados." }));
-        }
-        Ok(self.dialogo(if t.is_some() { "Buscar" } else { "Mensajes fijados" }, vec![], 0, l))
-    }
     async fn hablar(&mut self, u: &str) -> Res<()> {
         let id = match self.dm(u) {
             Some(c) => c.id.clone(),
@@ -1777,9 +1865,16 @@ impl App {
         let (m, a) = tokio::task::spawn_blocking(voz::aparatos).await.unwrap_or_default();
         let sistema = || vec![(String::new(), "El del sistema".to_string())];
         self.aparatos = (sistema().into_iter().chain(m).collect(), sistema().into_iter().chain(a).collect());
+        let g = &self.guardado;
+        let mut modos: Vec<String> = ["Siempre que hables", "Se abre solo con tu voz."].map(Into::into).into();
+        if cfg!(windows) {
+            modos.extend(["Solo al mantener una tecla", "También funciona dentro de los juegos."].map(Into::into));
+        }
         let l = |id: &str, t: &str, l: &[(String, String)], v: &str| C("lista".into(), id.into(), t.into(), String::new(), false, l.iter().map(|x| x.1.clone()).collect(), l.iter().position(|x| x.0 == v).unwrap_or(0) as i32);
         self.mios("Voz y micrófono", vec![c("titulo", "", "Dispositivos"), l("micro", "Micrófono", &self.aparatos.0, &self.guardado.micro), l("altavoz", "Auriculares o altavoces", &self.aparatos.1, &self.guardado.altavoz),
             c("titulo", "", "Ruido de fondo"), C("opcion".into(), "limpieza".into(), "Ruido de fondo".into(), "".into(), false, LIMPIEZA.iter().flat_map(|x| [x.1.to_string(), x.2.to_string()]).collect(), LIMPIEZA.iter().position(|x| x.0 == self.guardado.limpieza).unwrap_or(0) as i32),
+            c("titulo", "", "Cuándo se te oye"), C("opcion".into(), "modo".into(), "Cuándo se te oye".into(), "".into(), false, modos, if g.pulsar { 1 } else { 0 }), barra("umbral", "Volumen mínimo para que se te oiga (0: siempre)", 0, 100, g.umbral),
+            c(if cfg!(windows) { "flojo" } else { "" }, "voz-tecla", format!("Cambiar la tecla: ahora es «{}»", voz::nombre_tecla(g.tecla_de_hablar()))),
             c("nota", "", "Los cambios valen al momento, también en mitad de una llamada."), c("flojo", "voz-probar", "Probar: graba 3 segundos y los escuchas"), c("boton", "voz-guardar", "Guardar cambios")]);
         Ok(())
     }
@@ -1793,24 +1888,6 @@ impl App {
         l.extend(s["description"].as_str().filter(|d| !d.is_empty()).map(|d| c("nota", "", d)));
         l.extend([c("nota", "", format!("{n} miembro{}", if n == 1 { "" } else { "s" })), c("boton", format!("aceptar-invitacion:{k}"), "Entrar en el servidor")]);
         Ok(self.dialogo(&format!("Te han invitado a {nombre}"), vec![], 0, l))
-    }
-    async fn saltar(&mut self, id: i64) -> Res<()> {
-        self.cerrar_dialogo();
-        while self.hay_mas && self.mensajes.len() < TOPE * 4 && self.mensajes.first().is_some_and(|m| m.id > id) {
-            self.antes().await?;
-        }
-        if !self.mensajes.iter().any(|m| m.id == id) {
-            return Err(Fallo("Ese mensaje ya no existe o es demasiado antiguo".into()));
-        }
-        self.pintar_chat();
-        Ok(self.ui(move |d| d.set_salto(id.to_string().into())))
-    }
-    async fn antes(&mut self) -> Res<()> {
-        let Some(primero) = self.mensajes.first().map(|m| m.id) else { return Ok(()) };
-        let mut m = self.pagina(Some(primero)).await?;
-        m.append(&mut self.mensajes);
-        self.mensajes = m;
-        Ok(())
     }
     async fn pulsar_bot(&mut self, x: &str, v: Option<Value>) -> Res<()> {
         let (m, b) = x.split_once(':').unwrap_or_default();
@@ -1863,37 +1940,6 @@ impl App {
             sistema::decir(&format!("{} dice: {t}", self.nombre(&m.user_id)));
         }
     }
-    fn menu_mensaje(&self, id: &str) {
-        let Some(m) = self.mensajes.iter().find(|m| m.id.to_string() == id) else { return };
-        let mio = m.user_id == self.yo.id;
-        let modera = self.detalle.as_ref().is_some_and(|d| d.puede("messages"));
-        let mut l: Vec<C> = vec![];
-        if mio {
-            l.push(C("area".into(), "texto".into(), "Editar mensaje".into(), partir(&m.content).1.into(), false, vec![], 0));
-            l.push(c("boton", format!("editar:{id}"), "Guardar cambios"));
-        } else {
-            l.push(c("flojo", format!("miembro:{}", m.user_id), format!("Ver a {}", self.nombre(&m.user_id))));
-        }
-        l.push(c("flojo", format!("copiar:{id}"), "Copiar texto"));
-        if m.file_path.is_some() {
-            l.push(c("flojo", format!("bajar:{id}"), "Guardar archivo"));
-        }
-        if modera {
-            l.push(c("flojo", format!("fijar:{id}"), if m.pinned { "Quitar de fijados" } else { "Fijar" }));
-        }
-        if mio || modera {
-            l.push(c("peligro", format!("confirmar:borrar:{id}"), "Borrar"));
-        }
-        l.push(c("titulo", "", "Reaccionar"));
-        l.extend(REACCIONES.iter().map(|e| c("flojo", format!("reaccion:{id}:{e}"), *e)));
-        self.dialogo("Mensaje", vec![], 0, l);
-    }
-    fn quitar(&mut self, id: i64) {
-        self.mensajes.retain(|m| m.id != id);
-        self.reacciones.retain(|r| r.message_id != id);
-        self.pintar_chat();
-    }
-
     pub async fn accion(&mut self, a: Accion) {
         if let Err(e) = self.hacer(a).await {
             if self.dentro() && self.api.yo().await.is_none() {
@@ -2076,6 +2122,7 @@ impl App {
             }
             Accion::Enviado(r, canal, resto, t) => {
                 self.ui(|d| d.set_aviso("".into()));
+                self.pintar_lateral();
                 let (m, e) = match r {
                     Ok(m) => (m, None),
                     Err(e) => (vec![], Some(e)),
@@ -2093,13 +2140,42 @@ impl App {
                 self.ui(move |d| crate::devolver(d, &canal, t));
                 Err(e)
             }
-            Accion::Servidor(s) if s.is_empty() => {
-                self.detalle = None;
-                self.cerrar_chat();
-                self.pintar();
+            Accion::Servidor(s) => self.ir_a_servidor(&s).await,
+            Accion::Menu(t, i) => Ok(self.menu(&t, &i)),
+            Accion::Pagina(c, antes, r) => self.llega_pagina(c, antes, r).await,
+            Accion::Detalle(d, gente) => {
+                let aqui = self.detalle.as_ref().is_some_and(|x| x.s.id == d.s.id);
+                self.llega_detalle(*d, gente, false);
+                if aqui {
+                    self.pintar();
+                }
                 Ok(())
             }
-            Accion::Servidor(s) => self.entrar_servidor(&s).await,
+            Accion::Ultimos(l) => {
+                self.ultimos = l.into_iter().map(|u| (u.channel_id.clone(), u)).collect();
+                Ok(self.pintar_lateral())
+            }
+            Accion::Mandado(e, r) => self.mandado(e, r),
+            Accion::Tecla(t) => {
+                if let Some(t) = t {
+                    self.guardado.tecla = t;
+                    self.guardado.pulsar = true;
+                    self.guardado.usar_voz();
+                    self.guardar();
+                }
+                self.ajustes_voz().await?;
+                Ok(self.avisar(format!("Para hablar: {}", voz::nombre_tecla(self.guardado.tecla_de_hablar()))))
+            }
+            Accion::Hallados(r) => self.llegan_hallados(r),
+            Accion::Orden(canal, cita, t, r) => match r {
+                Ok(Value::Null) => Ok(self.mandar(canal, &cita, &t)),
+                Ok(r) => Ok(if let Some(x) = r["t"].as_str() { self.susurrar(&canal, x) }),
+                Err(e) if e.0.contains("bot_run") => Ok(self.mandar(canal, &cita, &t)),
+                Err(e) => {
+                    self.ui(move |d| crate::devolver(d, &canal, t));
+                    Err(e)
+                }
+            },
             Accion::Fila(t, id) => match t.as_str() {
                 "titulo" if !id.is_empty() => self.pulsar(&format!("plegar:{id}"), &Valores::new()).await,
                 "canal" if id == "nuevo" => self.pulsar("abrir:crear", &Valores::new()).await,
@@ -2115,19 +2191,15 @@ impl App {
             Accion::Enviar(t) => {
                 let t = &self.con_menciones(t.trim());
                 let Some(canal) = self.canal.clone().filter(|_| !t.is_empty() || !self.adjuntos.is_empty()) else { return Ok(()) };
-                if self.adjuntos.is_empty() && t.starts_with('/') && self.canales.get(&canal).is_some_and(|c| c.server_id.is_some()) {
-                    match self.api.rpc("bot_run", json!({"c": canal, "t": t})).await {
-                        Ok(Value::Null) => {}
-                        Ok(r) => return Ok(if let Some(x) = r["t"].as_str() { self.susurrar(&canal, x) }),
-                        Err(e) if e.0.contains("bot_run") => {}
-                        Err(e) => {
-                            let t = t.to_string();
-                            self.ui(move |d| crate::devolver(d, &canal, t));
-                            return Err(e);
-                        }
-                    }
-                }
                 let cita = self.respuesta.take().and_then(|r| self.mensajes.iter().find(|m| m.id == r)).map_or(String::new(), |m| citar(m, self.perfiles.get(&m.user_id).map_or("usuario", |p| &p.username)));
+                if self.adjuntos.is_empty() && t.starts_with('/') && self.canales.get(&canal).is_some_and(|c| c.server_id.is_some()) {
+                    let (api, bus, t) = (self.api.clone(), self.bus.clone(), t.to_string());
+                    tokio::spawn(async move {
+                        let r = api.rpc("bot_run", json!({"c": canal, "t": t})).await;
+                        bus.enviar(Accion::Orden(canal, cita, t, r));
+                    });
+                    return Ok(self.pintar_chat());
+                }
                 if !self.adjuntos.is_empty() {
                     let cola = std::mem::take(&mut self.adjuntos);
                     self.adjuntar(vec![]);
@@ -2137,21 +2209,7 @@ impl App {
                     self.pintar_chat();
                     return Ok(());
                 }
-                match self.api.crear::<Mensaje>("messages", json!({"channel_id": canal, "content": format!("{cita}{t}")})).await {
-                    Ok(m) => {
-                        for m in m {
-                            self.poner(m);
-                        }
-                        self.sonar("enviar");
-                        self.pintar_chat();
-                        Ok(())
-                    }
-                    Err(e) => {
-                        let t = t.to_string();
-                        self.ui(move |d| crate::devolver(d, &canal, t));
-                        Err(e)
-                    }
-                }
+                Ok(self.mandar(canal, &cita, t))
             }
             Accion::Escribiendo => {
                 let Some(c) = &self.canal else { return Ok(()) };
@@ -2162,11 +2220,9 @@ impl App {
                 Ok(())
             }
             Accion::Mas => {
-                if !self.hay_mas || self.mensajes.len() >= TOPE * 4 {
-                    return Ok(());
+                if let Some(m) = self.mensajes.first().filter(|_| self.hay_mas && !self.cargando && !self.cargando_mas && self.mensajes.len() < TOPE) {
+                    self.pedir_pagina(Some(m.id));
                 }
-                self.antes().await?;
-                self.pintar_chat();
                 Ok(())
             }
             Accion::Mensaje(que, id) => {
@@ -2176,7 +2232,6 @@ impl App {
                         self.pintar_chat();
                     }
                     "no-responder" if self.respuesta.take().is_some() => self.pintar_chat(),
-                    "menu" => self.menu_mensaje(&id),
                     "destapar" => {
                         self.destapados.insert(id.parse().unwrap_or(0));
                         self.pintar_chat();
@@ -2215,19 +2270,6 @@ impl App {
             bus.enviar(Accion::Ampliada(id, f));
         });
     }
-    pub fn poner(&mut self, m: Mensaje) {
-        self.guardado.visto = self.guardado.visto.max(m.id);
-        if self.canal.as_ref() != Some(&m.channel_id) {
-            return;
-        }
-        match self.mensajes.binary_search_by_key(&m.id, |x| x.id) {
-            Ok(i) => self.mensajes[i] = m,
-            Err(i) => self.mensajes.insert(i, m),
-        }
-        if self.mensajes.len() > TOPE && self.hay_mas {
-            self.mensajes.drain(..self.mensajes.len() - TOPE);
-        }
-    }
     pub async fn suceso(&mut self, s: Suceso) {
         if let Err(e) = self.recibir(s).await {
             eprintln!("tiempo real: {e}");
@@ -2239,13 +2281,14 @@ impl App {
                 self.ui(|d| d.set_sin_conexion(false));
                 if self.dentro() {
                     self.al_dia().await?;
-                    self.amigos().await?;
-                    self.recargar().await?;
-                    if self.canal.is_some() {
-                        self.reacciones.clear();
-                        self.mensajes = self.pagina(None).await?;
-                        self.pintar_chat();
+                    self.pedir_ultimos();
+                    if self.cargado.take().is_none_or(|t| t.elapsed() > Duration::from_secs(20)) {
+                        self.paginas.clear();
+                        self.detalles.clear();
+                        self.amigos().await?;
+                        self.recargar().await?;
                     }
+                    self.pedir_pagina(None);
                 }
             }
             Suceso::Desconectado => self.ui(|d| d.set_sin_conexion(true)),
@@ -2305,15 +2348,13 @@ impl App {
             },
             Suceso::Presencia { canal, estado } if canal == "vivo" => {
                 self.linea.clear();
-                self.linea.insert(BOT.into(), "online".into());
-                self.hablan.clear();
+                self.linea.insert(BOT.into(), Vivo { estado: "online".into(), ..Default::default() });
                 self.entran(&estado);
                 self.pintar_lateral();
             }
             Suceso::Cambio { canal, entran, salen } if canal == "vivo" => {
                 for (k, _) in salen.as_object().into_iter().flatten() {
                     self.linea.remove(k);
-                    self.hablan.remove(k);
                 }
                 self.entran(&entran);
                 self.pintar_lateral();
@@ -2321,7 +2362,7 @@ impl App {
             Suceso::Presencia { canal, estado } => self.presencia_llamada(&canal, &estado, None).await,
             Suceso::Cambio { canal, entran, salen } => self.presencia_llamada(&canal, &entran, Some(&salen)).await,
             Suceso::Unido(c) => self.unido_a(&c),
-            Suceso::Rechazado(c, _) => self.rechazado(&c).await,
+            Suceso::Rechazado(c) => self.rechazado(&c).await,
             Suceso::Mensaje { canal, evento, datos } if canal.starts_with("llamada") => self.evento_llamada(&canal, &evento, datos).await,
             Suceso::Mensaje { canal, evento, datos } if evento == "escribe" && canal.strip_prefix("sala:") == self.canal.as_deref() => {
                 let n: String = datos["n"].as_str().unwrap_or("").chars().take(30).collect();
@@ -2336,23 +2377,17 @@ impl App {
     }
     fn entran(&mut self, v: &Value) {
         for (k, x) in v.as_object().into_iter().flatten() {
-            let e = x["metas"].as_array().or(x.as_array()).and_then(|m| m.last()).and_then(|m| m["estado"].as_str()).unwrap_or("online");
-            self.linea.insert(k.clone(), e.into());
-            let voz = x["metas"].as_array().and_then(|m| m.iter().rev().find_map(|m| m["voz"].as_str()));
-            if let Some(v) = voz {
-                self.hablan.insert(k.clone(), v.into());
-            } else {
-                self.hablan.remove(k);
-            }
+            let v = Vivo::de(x["metas"].as_array().or(x.as_array()).map_or(&[], |m| m));
+            self.linea.insert(k.clone(), v);
         }
     }
     fn notificar(&self, m: &Mensaje) {
         let nombrado = m.everyone || nombra(partir(&m.content).1, &self.yo.username);
-        if self.yo.status == "ocupado" || (self.guardado.silenciados.contains(&m.channel_id) && !nombrado) {
+        if self.yo.status == "ocupado" || (self.callado(&m.channel_id) && !nombrado) {
             return;
         }
         let llama = self.entrante.as_ref().is_some_and(|e| e.id == m.id);
-        if self.entrante.is_none() && (self.atento || cfg!(not(target_os = "android"))) {
+        if self.entrante.is_none() && !self.guardado.sin_sonido && (self.atento || cfg!(not(target_os = "android"))) {
             self.sonar(if nombrado { "mencion" } else { "mensaje" });
         }
         if self.atento {
@@ -2376,19 +2411,53 @@ impl App {
             bus.enviar(Accion::Fila("canal".into(), canal.clone()));
         });
     }
+    fn mirar_juego(&mut self) {
+        if self.guardado.jugar == Some(false) {
+            return;
+        }
+        let ahora = juegos::delante().or_else(|| self.jugando.take_if(|j| juegos::sigue(j.0)));
+        if ahora.as_ref().map(|x| &x.1) != self.jugando.as_ref().map(|x| &x.1) || self.juego.is_empty() == (ahora.is_some() && self.guardado.jugar == Some(true)) {
+            self.jugando = ahora;
+            self.poner_juego();
+        } else {
+            self.jugando = ahora;
+        }
+        if let Some((_, j)) = self.jugando.as_ref().filter(|_| self.guardado.jugar.is_none() && !self.preguntado) {
+            self.dialogo("¿Enseñar a qué juegas?", vec![], 0, vec![c("nota", "", format!("Tus amigos y la gente de tus servidores pueden ver debajo de tu nombre que estás jugando a {j}. Solo se mira el nombre del juego, y puedes cambiarlo cuando quieras en tu perfil.")),
+                c("boton", "jugar:si", "Sí, enseñarlo"), c("flojo", "jugar:no", "No, gracias")]);
+            self.preguntado = true;
+        }
+    }
+    fn poner_juego(&mut self) {
+        let j = self.jugando.as_ref().filter(|_| self.guardado.jugar == Some(true)).map(|x| x.1.clone()).unwrap_or_default();
+        if j != self.juego {
+            self.juego = j;
+            self.anunciar();
+            self.pintar_lateral();
+        }
+    }
     pub async fn latido(&mut self) {
         let ahora = Instant::now();
         self.atento = sistema::activa();
-        if let Some(c) = self.canal.clone().filter(|_| self.atento) {
-            if self.guardado.sin_leer.remove(&c).is_some() {
-                sistema::quitar_aviso(&c, false);
+        if let Some(c) = self.canal.clone().filter(|_| self.atento && self.no_leido.is_none()) {
+            let n = self.guardado.sin_leer.get(&c).copied().unwrap_or(0) as usize;
+            if self.leido(&c) {
+                self.por_marcar = n;
+                self.marcar_nuevos();
                 self.guardar();
-                self.pintar_lateral();
+                self.pintar();
             }
         }
         if self.aviso_hasta.is_some_and(|t| t < ahora) {
             self.aviso_hasta = None;
             self.ui(|d| d.set_aviso("".into()));
+        }
+        if self.silencio.is_some_and(|f| f <= chrono::Local::now()) {
+            self.pintar_chat();
+        }
+        if self.dentro() && self.mirado.is_none_or(|t| t.elapsed() > Duration::from_secs(if cfg!(feature = "prueba") { 1 } else { 10 })) {
+            self.mirado = Some(ahora);
+            self.mirar_juego();
         }
         let n = self.escribiendo.len();
         self.escribiendo.retain(|_, t| *t > ahora);
@@ -2430,11 +2499,27 @@ fn enlaces() {
 
 fn poner_mensajes(d: &Datos, filas: Vec<crate::Mensaje>) {
     let m = d.get_mensajes();
-    let viejas = m.as_any().downcast_ref::<VecModel<crate::Mensaje>>().filter(|m| m.row_count() > 0 && m.row_count() <= filas.len() && m.iter().zip(&filas).all(|(a, b)| a.id == b.id));
-    let Some(v) = viejas else { return d.set_mensajes(ModelRc::new(VecModel::from(filas))) };
-    let n = v.row_count();
-    for (i, f) in filas.into_iter().enumerate() {
-        if i < n { v.set_row_data(i, f) } else { v.push(f) }
+    let hay: HashSet<slint::SharedString> = filas.iter().map(|f| f.id.clone()).collect();
+    let Some(v) = m.as_any().downcast_ref::<VecModel<crate::Mensaje>>().filter(|v| v.iter().any(|x| hay.contains(&x.id))) else { return d.set_mensajes(ModelRc::new(VecModel::from(filas))) };
+    for i in (0..v.row_count()).rev().filter(|i| v.row_data(*i).is_some_and(|x| !hay.contains(&x.id))).collect::<Vec<_>>() {
+        v.remove(i);
+    }
+    let igual = |a: &ModelRc<Chip>, b: &ModelRc<Chip>| a.row_count() == b.row_count() && a.iter().zip(b.iter()).all(|(a, b)| a == b);
+    for (i, mut f) in filas.into_iter().enumerate() {
+        match v.row_data(i).filter(|x| x.id == f.id) {
+            Some(x) => {
+                if igual(&x.reacciones, &f.reacciones) {
+                    f.reacciones = x.reacciones.clone();
+                }
+                if x.botones.row_count() == f.botones.row_count() && x.botones.iter().zip(f.botones.iter()).all(|(a, b)| a == b) {
+                    f.botones = x.botones.clone();
+                }
+                if x != f {
+                    v.set_row_data(i, f);
+                }
+            }
+            None => v.insert(i, f),
+        }
     }
 }
 async fn mandar_archivos(api: Arc<Api>, bus: Bus, yo: String, canal: String, cita: String, t: String, cola: Vec<PathBuf>) {

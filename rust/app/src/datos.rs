@@ -141,7 +141,7 @@ impl Rol {
         self.resto.get(&format!("p_{p}")).and_then(|v| v.as_bool()).unwrap_or(false)
     }
 }
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Default, Deserialize)]
 pub struct Mensaje {
     pub id: i64,
     pub channel_id: String,
@@ -164,6 +164,9 @@ pub struct Mensaje {
     pub everyone: bool,
     #[serde(default)]
     pub card: Option<Tarjeta>,
+    /// Aún no ha llegado al servidor.
+    #[serde(skip)]
+    pub pendiente: bool,
 }
 /// Lo que acompaña a los mensajes del bot: quién usó qué comando y sus botones.
 #[derive(Clone, Deserialize, Default)]
@@ -205,6 +208,7 @@ pub struct Reaccion {
 pub struct Guardado {
     pub visto: i64,
     pub ultimo: String,
+    pub ultimos: std::collections::HashMap<String, String>,
     pub sin_leer: std::collections::HashMap<String, u32>,
     pub silenciados: std::collections::HashSet<String>,
     pub volumenes: std::collections::HashMap<String, u32>,
@@ -215,10 +219,22 @@ pub struct Guardado {
     pub plegadas: std::collections::HashSet<String>,
     pub calidad: String,
     pub nitidez: bool,
+    pub menciones: std::collections::HashMap<String, u32>,
+    pub frase: String,
+    /// Si se enseña a qué se está jugando; sin responder todavía, nada.
+    pub jugar: Option<bool>,
+    pub pulsar: bool,
+    pub tecla: u32,
+    pub umbral: u32,
+    pub sin_sonido: bool,
 }
 impl Guardado {
+    pub fn tecla_de_hablar(&self) -> u32 {
+        if self.tecla == 0 { b'V' as u32 } else { self.tecla }
+    }
     pub fn usar_voz(&self) {
         voz::elegir(&self.micro, &self.altavoz);
+        voz::hablar(if self.pulsar { self.tecla_de_hablar() } else { 0 }, if self.pulsar || self.umbral == 0 { 0.0 } else { 0.002 * 250f32.powf(self.umbral as f32 / 100.0) });
         voz::limpiar(match self.limpieza.as_str() {
             "nada" => 0,
             "voz" => 2,
@@ -242,6 +258,32 @@ impl Default for Sonido {
     }
 }
 
+/// Lo que cada persona conectada cuenta de sí misma.
+#[derive(Clone, Default, PartialEq)]
+pub struct Vivo {
+    pub estado: String,
+    pub voz: Option<String>,
+    pub mudo: bool,
+    pub sordo: bool,
+    pub directo: bool,
+    pub frase: String,
+    pub juego: String,
+}
+impl Vivo {
+    pub fn de(metas: &[serde_json::Value]) -> Self {
+        let Some(m) = metas.last() else { return Self { estado: "online".into(), ..Default::default() } };
+        let t = |k: &str| metas.iter().rev().find_map(|m| m[k].as_str()).unwrap_or("").chars().filter(|c| !c.is_control()).take(60).collect::<String>();
+        let v = metas.iter().rev().find(|m| m["voz"].is_string());
+        let si = |k: &str| v.is_some_and(|v| v[k] == true);
+        Self { estado: m["estado"].as_str().filter(|e| ["online", "ausente", "ocupado"].contains(e)).unwrap_or("online").into(), voz: v.and_then(|v| v["voz"].as_str()).map(Into::into), mudo: si("mudo"), sordo: si("sordo"), directo: si("directo"), frase: t("frase"), juego: t("juego") }
+    }
+    /// Lo que se lee debajo de su nombre.
+    pub fn lema(&self) -> String {
+        if !self.juego.is_empty() { format!("🎮 {}", self.juego) } else { self.frase.clone() }
+    }
+}
+
+#[derive(Clone)]
 pub struct Detalle {
     pub s: Servidor,
     pub yo: String,
@@ -276,6 +318,37 @@ pub fn resumen(m: &Mensaje) -> String {
     let t = partir(&m.content).1.split("||").enumerate().map(|(i, x)| if i % 2 == 1 { "▒▒▒" } else { x }).collect::<String>();
     let t = t.split_whitespace().collect::<Vec<_>>().join(" ");
     if t.is_empty() && m.es_nota() { "🎤 Nota de voz".into() } else if t.is_empty() { format!("📎 {}", m.file_name.as_deref().unwrap_or("Archivo")) } else { t.chars().take(140).collect() }
+}
+/// Lo último de una conversación, para la lista de mensajes.
+#[derive(Clone, Deserialize)]
+pub struct Ultimo {
+    pub channel_id: String,
+    pub id: i64,
+    pub user_id: String,
+    pub content: String,
+    #[serde(default)]
+    pub file_name: Option<String>,
+    #[serde(default)]
+    pub file_type: Option<String>,
+    pub created_at: String,
+}
+impl Ultimo {
+    pub fn de(m: &Mensaje) -> Self {
+        Self { channel_id: m.channel_id.clone(), id: m.id, user_id: m.user_id.clone(), content: m.content.chars().take(400).collect(), file_name: m.file_name.clone(), file_type: m.file_type.clone(), created_at: m.created_at.clone() }
+    }
+    pub fn resumen(&self) -> String {
+        resumen(&Mensaje { content: self.content.clone(), file_name: self.file_name.clone(), file_type: self.file_type.clone(), ..Default::default() })
+    }
+    /// «17:42», «ayer», «lun» o «03/11».
+    pub fn cuando(&self) -> String {
+        let (f, hoy) = (fecha(&self.created_at), chrono::Local::now().date_naive());
+        match (hoy - f.date_naive()).num_days() {
+            ..=0 => f.format("%H:%M").to_string(),
+            1 => "ayer".into(),
+            2..=6 => ["lun", "mar", "mié", "jue", "vie", "sáb", "dom"][chrono::Datelike::weekday(&f).num_days_from_monday() as usize].into(),
+            _ => f.format("%d/%m").to_string(),
+        }
+    }
 }
 pub fn citar(m: &Mensaje, usuario: &str) -> String {
     let r: String = resumen(m).replace('@', "").chars().take(50).collect();
