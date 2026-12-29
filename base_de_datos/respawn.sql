@@ -490,6 +490,13 @@ create policy respawn_llamada_oir on realtime.messages for select to authenticat
 create policy respawn_llamada_hablar on realtime.messages for insert to authenticated with check (
   case when realtime.topic() ~ '^llamada:[0-9a-f-]{36}$' and extension in ('broadcast','presence')
     then public.can_call(substr(realtime.topic(),9)::uuid) else false end);
+-- Canal «yo:<cuenta>»: solo lo oyen y hablan los aparatos de esa misma cuenta.
+drop policy if exists respawn_aparatos_oir on realtime.messages;
+drop policy if exists respawn_aparatos_hablar on realtime.messages;
+create policy respawn_aparatos_oir on realtime.messages for select to authenticated using (
+  extension in ('broadcast','presence') and realtime.topic()='yo:'||(select auth.uid())::text);
+create policy respawn_aparatos_hablar on realtime.messages for insert to authenticated with check (
+  extension in ('broadcast','presence') and realtime.topic()='yo:'||(select auth.uid())::text);
 
 begin;
 

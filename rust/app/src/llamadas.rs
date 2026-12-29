@@ -72,6 +72,8 @@ pub struct EnLlamada {
     permitidos: HashSet<String>,
     hablan: HashSet<String>,
     n: u64,
+    /// Entre los aparatos de la misma cuenta, sigue en la llamada el del turno más alto.
+    turno: u64,
     dentro: bool,
     mensaje: Option<i64>,
     inicio: Option<Instant>,
@@ -200,8 +202,9 @@ impl App {
             d.set_llamada_tiempo("".into());
             d.set_teatro(false);
         });
+        self.turno = (self.turno + 1).max(chrono::Utc::now().timestamp_millis() as u64);
         self.llamada = Some(EnLlamada {
-            canal: canal.into(), sala: String::new(), v, gente: HashMap::new(), unidos: HashSet::new(), ausentes: HashMap::new(), permitidos, hablan: HashSet::new(), n: 0, dentro: false,
+            canal: canal.into(), sala: String::new(), v, gente: HashMap::new(), unidos: HashSet::new(), ausentes: HashMap::new(), permitidos, hablan: HashSet::new(), n: 0, turno: self.turno, dentro: false,
             mensaje: None, inicio: None, llamar: None, limite: Some(Instant::now() + Duration::from_secs(20)), contestando, sin_micro: false, emite: [false; 2], desde: None, segundos: u64::MAX, red: Default::default(), avisado: None, sonidos: HashMap::new(), suenan: HashSet::new(),
         });
         sistema::en_llamada(true);
@@ -223,7 +226,8 @@ impl App {
     }
     pub fn unido_a(&mut self, canal: &str) {
         let Some(l) = self.llamada.as_mut().filter(|l| l.sala == canal) else { return };
-        if !l.dentro {
+        let primera = !l.dentro;
+        if primera {
             l.dentro = true;
             l.limite = None;
             if self.canales.get(&l.canal).is_some_and(|c| c.server_id.is_none()) && !l.contestando {
@@ -232,6 +236,70 @@ impl App {
             self.anunciar();
         }
         self.contarme();
+        self.pintar_llamada();
+        if primera {
+            self.tomar_llamada();
+        }
+    }
+    fn mi_sala(&self) -> String {
+        format!("yo:{}", self.yo.id)
+    }
+    /// Canal privado con los demás aparatos de la cuenta.
+    pub fn unir_aparatos(&self) {
+        let config = json!({"private": true, "presence": {"enabled": true, "key": nucleo::reloj::nuevo_id()}, "broadcast": {"self": false}, "postgres_changes": []});
+        let _ = self.vivo.send(Orden::Unir { canal: self.mi_sala(), config });
+    }
+    pub fn dejar_aparatos(&self) {
+        let _ = self.vivo.send(Orden::Dejar(self.mi_sala()));
+    }
+    fn tomar_llamada(&self) {
+        let Some(l) = &self.llamada else { return };
+        let datos = json!({"ses": l.v.ses, "n": l.turno, "canal": l.canal});
+        let _ = self.vivo.send(Orden::Emitir { canal: self.mi_sala(), evento: "llamada".into(), datos: datos.clone() });
+        let _ = self.vivo.send(Orden::Anunciar { canal: self.mi_sala(), datos: Some(datos) });
+    }
+    pub async fn presencia_aparatos(&mut self, v: &Value) {
+        for x in v.as_object().into_iter().flatten().filter_map(|(_, x)| x["metas"].as_array()).flatten() {
+            self.otro_aparato(x).await;
+        }
+    }
+    pub async fn evento_aparatos(&mut self, evento: &str, datos: Value) {
+        match evento {
+            "llamada" => self.otro_aparato(&datos).await,
+            "relevo" => self.relevar(&datos).await,
+            _ => {}
+        }
+    }
+    async fn otro_aparato(&mut self, d: &Value) {
+        let (Some(ses), Some(n), Some(canal)) = (d["ses"].as_str(), d["n"].as_u64(), d["canal"].as_str()) else { return };
+        self.turno = self.turno.max(n);
+        if self.entrante.as_ref().is_some_and(|e| e.canal == canal) {
+            self.fin_entrante();
+        }
+        let Some(l) = self.llamada.as_mut().filter(|l| l.v.ses != ses && (l.turno, l.v.ses.as_str()) < (n, ses)) else { return };
+        let misma = l.canal == canal;
+        if let Some(m) = l.mensaje.take_if(|_| misma) {
+            let datos = json!({"para": ses, "mensaje": m, "lleva": l.inicio.map(|i| i.elapsed().as_secs())});
+            let _ = self.vivo.send(Orden::Emitir { canal: self.mi_sala(), evento: "relevo".into(), datos });
+        }
+        // Sin «adiós», la otra persona no cuelga antes de ver entrar al aparato nuevo.
+        self.salir_llamada(!misma).await;
+        self.avisar("Has seguido la llamada en otro dispositivo");
+    }
+    /// El aparato anterior pasa el mensaje de la llamada, para cerrarlo al colgar.
+    async fn relevar(&mut self, d: &Value) {
+        let Some(m) = d["mensaje"].as_i64() else { return };
+        let Some(l) = self.llamada.as_mut().filter(|l| d["para"] == l.v.ses.as_str() && l.mensaje.is_none()) else { return };
+        l.mensaje = Some(m);
+        l.llamar = None;
+        if let Some(s) = d["lleva"].as_u64() {
+            l.inicio = Instant::now().checked_sub(Duration::from_secs(s)).or(l.inicio);
+        } else if l.inicio.is_some() {
+            self.anotar(m, EN_CURSO).await;
+        } else {
+            l.limite = Some(Instant::now() + Duration::from_secs(40));
+            self.repetir("saliente");
+        }
         self.pintar_llamada();
     }
     pub async fn rechazado(&mut self, canal: &str) {
@@ -263,6 +331,8 @@ impl App {
             }
         }
         let mut nuevos = false;
+        let antes: Vec<(String, String)> = l.gente.iter().map(|(s, p)| (s.clone(), p.uid.clone())).collect();
+        let mut relevados = vec![];
         for (ses, x) in entran {
             let Some(p) = x["metas"].as_array().and_then(|m| m.last()).map(Persona::de) else { continue };
             if *ses == l.v.ses || p.uid == yo || !l.permitidos.contains(&p.uid) {
@@ -274,11 +344,15 @@ impl App {
                 Some(a) => *a = p,
                 None => {
                     nuevos = true;
+                    relevados.extend(antes.iter().filter(|a| a.1 == p.uid).map(|a| a.0.clone()));
                     l.v.par(ses);
                     l.v.volumen(ses, self.guardado.volumenes.get(&p.uid).copied().unwrap_or(100) as f32 / 100.0);
                     l.gente.insert(ses.clone(), p);
                 }
             }
+        }
+        for s in relevados {
+            self.fuera(&s).await;
         }
         if nuevos {
             self.contarme();
@@ -306,11 +380,17 @@ impl App {
         }
     }
     pub async fn colgar(&mut self) {
+        self.salir_llamada(true).await;
+    }
+    async fn salir_llamada(&mut self, despedirse: bool) {
         let Some(l) = self.llamada.take() else { return };
         sistema::en_llamada(false);
         self.sonidos.parar();
         self.sonar("colgar");
-        let _ = self.vivo.send(Orden::Emitir { canal: l.sala.clone(), evento: "adios".into(), datos: json!({"de": l.v.ses}) });
+        if despedirse {
+            let _ = self.vivo.send(Orden::Emitir { canal: l.sala.clone(), evento: "adios".into(), datos: json!({"de": l.v.ses}) });
+        }
+        let _ = self.vivo.send(Orden::Anunciar { canal: self.mi_sala(), datos: None });
         let _ = self.vivo.send(Orden::Dejar(l.sala.clone()));
         self.anunciar();
         self.pintar_llamada();

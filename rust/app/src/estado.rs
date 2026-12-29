@@ -68,6 +68,7 @@ pub enum Accion {
 }
 
 pub struct App {
+    pub turno: u64,
     pub api: Arc<Api>,
     pub bus: Bus,
     pub vivo: UnboundedSender<Orden>,
@@ -256,7 +257,7 @@ impl App {
             api, bus, vivo, cola, yo: Perfil::default(), guardado: Guardado::default(), servidores: vec![], canales: HashMap::new(), amistades: vec![], grupos: HashMap::new(), grupo: String::new(),
             perfiles: HashMap::new(), bloqueados: HashSet::new(), linea: HashMap::new(), detalle: None, detalles: HashMap::new(), paginas: vec![], ultimos: HashMap::new(), cargando: false, cargando_mas: false, por_marcar: 0, no_leido: None, salto: None, enviados: 0, juego: String::new(), jugando: None, mirado: None, preguntado: false, cargado: None, canal: None, mensajes: vec![],
             reacciones: vec![], escribiendo: HashMap::new(), avisado: None, respuesta: None, hay_mas: false, atento: true, aviso_hasta: None,
-            invitacion: None, refrescar: None, adjuntos: vec![], recorte: None, borradores: HashMap::new(), destapados: HashSet::new(), vistas: HashMap::new(), primer_nuevo: None, fotos: HashMap::new(), pidiendo: HashSet::new(), llamada: None, grabadora: None, sonando: None, en_pausa: None, aparatos: Default::default(), seccion: Default::default(), probando: false, mudo: false, sordo: false, mudo_antes: false, silencio: None, aspecto: Aspecto::cargar(), entrante: None, voz, sonidos: Sonidos::default(),
+            invitacion: None, refrescar: None, adjuntos: vec![], recorte: None, borradores: HashMap::new(), destapados: HashSet::new(), vistas: HashMap::new(), primer_nuevo: None, fotos: HashMap::new(), pidiendo: HashSet::new(), llamada: None, turno: 0, grabadora: None, sonando: None, en_pausa: None, aparatos: Default::default(), seccion: Default::default(), probando: false, mudo: false, sordo: false, mudo_antes: false, silencio: None, aspecto: Aspecto::cargar(), entrante: None, voz, sonidos: Sonidos::default(),
         }
     }
     pub fn ui(&self, f: impl FnOnce(&Datos) + Send + 'static) {
@@ -319,6 +320,7 @@ impl App {
             "postgres_changes": tablas(&[("messages", "*"), ("friendships", "*"), ("reactions", "*"), ("channels", "*"), ("categories", "*"),
                 ("members", "*"), ("roles", "*"), ("member_roles", "*"), ("channel_roles", "*"), ("group_members", "*")])});
         let _ = self.vivo.send(Orden::Unir { canal: "vivo".into(), config });
+        self.unir_aparatos();
         self.anunciar();
         self.ui(|d| {
             d.set_error_entrada("".into());
@@ -1996,6 +1998,7 @@ impl App {
                 self.api.salir().await;
                 sistema::dentro(false);
                 let _ = self.vivo.send(Orden::Dejar("vivo".into()));
+                self.dejar_aparatos();
                 let (api, bus, vivo, voz) = (self.api.clone(), self.bus.clone(), self.vivo.clone(), self.voz.clone());
                 *self = App::new(api, bus, vivo, voz);
                 return Ok(self.ui(|d| {
@@ -2270,6 +2273,7 @@ impl App {
         if let Err(e) = self.hacer(a).await {
             if self.dentro() && self.api.yo().await.is_none() {
                 let _ = self.vivo.send(Orden::Dejar("vivo".into()));
+                self.dejar_aparatos();
                 self.yo = Perfil::default();
                 self.ui(move |d| {
                     d.set_error_entrada(e.0.into());
@@ -2696,6 +2700,8 @@ impl App {
                 self.entran(&entran);
                 self.pintar_lateral();
             }
+            Suceso::Presencia { canal, estado: v } | Suceso::Cambio { canal, entran: v, .. } if canal.starts_with("yo:") => self.presencia_aparatos(&v).await,
+            Suceso::Mensaje { canal, evento, datos } if canal.starts_with("yo:") => self.evento_aparatos(&evento, datos).await,
             Suceso::Presencia { canal, estado } => self.presencia_llamada(&canal, &estado, None).await,
             Suceso::Cambio { canal, entran, salen } => self.presencia_llamada(&canal, &entran, Some(&salen)).await,
             Suceso::Unido(c) => self.unido_a(&c),

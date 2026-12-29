@@ -95,4 +95,4 @@ const probar = f => (async () => {
   await new Promise(r => s.stdout.on("data", c => String(c).includes("listo") ? r() : console.log("[servidor] " + c)));
   await f(s);
 })().catch(e => { mal++; console.log("FALLO " + e.message); }).finally(async () => { await (await navegador)?.close(); hijos.forEach(h => h.kill()); console.log(`TOTAL ${bien} ok, ${mal} mal`); process.exit(mal ? 1 : 0); });
-module.exports = { App: process.env.WEB ? Web : App, WEB: !!process.env.WEB, ver, sql, espera, probar, SALIDA, PUERTO, fs, path };
+module.exports = { App: process.env.WEB ? Web : App, Nativa: App, Web, WEB: !!process.env.WEB, ver, sql, espera, probar, SALIDA, PUERTO, fs, path };
