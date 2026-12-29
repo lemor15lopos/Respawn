@@ -22,6 +22,10 @@ pub struct Perfil {
     pub created_at: String,
 }
 impl Perfil {
+    /// Va en la presencia: si no coincide con el que tienen los demás, vuelven a pedir el perfil.
+    pub fn sello(&self) -> String {
+        crate::llamadas::huella(&format!("{:?}", (&self.display_name, &self.color, &self.bio, &self.avatar_path, &self.banner_path, &self.banner_color, &self.frame)))
+    }
     pub fn cara(&self) -> &str {
         self.avatar_path.as_deref().unwrap_or(if self.id == BOT { CARA_BOT } else { "" })
     }
@@ -295,6 +299,7 @@ pub struct Vivo {
     pub directo: bool,
     pub frase: String,
     pub juego: String,
+    pub sello: String,
 }
 impl Vivo {
     pub fn de(metas: &[serde_json::Value]) -> Self {
@@ -302,7 +307,7 @@ impl Vivo {
         let t = |k: &str| metas.iter().rev().find_map(|m| m[k].as_str()).unwrap_or("").chars().filter(|c| !c.is_control()).take(60).collect::<String>();
         let v = metas.iter().rev().find(|m| m["voz"].is_string());
         let si = |k: &str| v.is_some_and(|v| v[k] == true);
-        Self { estado: m["estado"].as_str().filter(|e| ["online", "ausente", "ocupado"].contains(e)).unwrap_or("online").into(), voz: v.and_then(|v| v["voz"].as_str()).map(Into::into), mudo: si("mudo"), sordo: si("sordo"), directo: si("directo"), frase: t("frase"), juego: t("juego") }
+        Self { estado: m["estado"].as_str().filter(|e| ["online", "ausente", "ocupado"].contains(e)).unwrap_or("online").into(), voz: v.and_then(|v| v["voz"].as_str()).map(Into::into), mudo: si("mudo"), sordo: si("sordo"), directo: si("directo"), frase: t("frase"), juego: t("juego"), sello: t("sello") }
     }
     /// Lo que se lee debajo de su nombre.
     pub fn lema(&self) -> String {

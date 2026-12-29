@@ -3517,7 +3517,7 @@ dependencies = [
 
 [[package]]
 name = "nucleo"
-version = "5.0.0"
+version = "5.0.1"
 dependencies = [
  "futures-util",
  "js-sys",
@@ -4852,7 +4852,7 @@ dependencies = [
 
 [[package]]
 name = "respawn"
-version = "5.0.0"
+version = "5.0.1"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -4883,7 +4883,7 @@ dependencies = [
 
 [[package]]
 name = "respawn_movil"
-version = "5.0.0"
+version = "5.0.1"
 dependencies = [
  "respawn",
  "slint",

@@ -22,6 +22,8 @@ probar(async () => {
   await ana.di("enviar /encuesta"); await ana.hasta("si falta algo lo dice y no se pierde", v => v.aviso.includes("Falta") && v.borrador === "/encuesta"); await ana.di("borrador ");
   await ana.di("enviar /nada de nada"); await ana.hasta("lo que no es comando se envía", v => v.mensajes.at(-1) === "ana: /nada de nada");
   await ana.di("enviar hola @BRU ven"); await bru.hasta("mención por nombre", v => v.mensajes.at(-1) === "ana: hola @BRU ven");
+  await ana.formulario("abrir-perfil:yo", { mote: "Anita" }, "yo-guardar"); await bru.hasta("ve el nombre nuevo sin reabrir", v => v.mensajes.at(-1) === "Anita: hola @BRU ven");
+  await ana.formulario("abrir-perfil:yo", { mote: "ana" }, "yo-guardar"); await bru.hasta("y otra vez el de antes", v => v.mensajes.at(-1) === "ana: hola @BRU ven");
 
   await ana.hasta("el bot tiene su cara", v => v.extra.carasBot > 0);
   await ana.di("miembro RespawnIA"); await ana.hasta("ficha del bot", v => v.campos.some(c => c.includes("RespawnIA"))); await espera(500); await ana.foto("ficha-bot"); await ana.di("cerrar");

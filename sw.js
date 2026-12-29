@@ -1,5 +1,5 @@
 // Red primero; si no hay internet, usa la copia guardada de la interfaz
-const CACHE="respawn-19";
+const CACHE="respawn-20";
 self.addEventListener("install",()=>self.skipWaiting());
 self.addEventListener("activate",e=>e.waitUntil(caches.keys().then(k=>Promise.all(k.filter(x=>x.startsWith("respawn")&&x!==CACHE).map(x=>caches.delete(x)))).then(()=>self.clients.claim())));
 self.addEventListener("fetch",e=>{

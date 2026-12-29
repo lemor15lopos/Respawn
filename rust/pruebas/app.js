@@ -69,7 +69,7 @@ probar(async s => {
   await ana.di("adjunto " + icono); await ana.hasta("foto elegida", v => v.adjuntos === "icono.png"); await ana.di("enviar mira esto");
   await bru.hasta("foto con miniatura", v => /^ana: mira esto\{icono\.png · \d+ KB\|(?!0x0)\d+x\d+\}$/.test(v.mensajes.at(-1)), 8000);
   await bru.di("adjunto " + nota); await bru.hasta("archivo elegido", v => v.adjuntos === "nota.txt"); await bru.di("enviar toma"); await ana.hasta("archivo", v => v.mensajes.at(-1) === "bru: toma{nota.txt · 4 B|0x0}");
-  await ana.di("mensaje archivo toma"); await ana.hasta("descarga", v => v.aviso === "Guardado en Descargas: nota.txt"); for (let i = 0; i < 30 && !fs.existsSync(path.join(ana.datos, "Downloads/nota.txt")); i++) await espera(100); ver("contenido intacto", fs.readFileSync(path.join(ana.datos, "Downloads/nota.txt"), "utf8") === "hola");
+  await ana.di("mensaje archivo toma"); await ana.hasta("descarga", v => v.aviso === "Guardado en Descargas: nota.txt"); let bajada = ""; for (let i = 0; i < 50 && !bajada; i++) { try { bajada = fs.readFileSync(path.join(ana.datos, "Downloads/nota.txt"), "utf8"); } catch {} bajada || await espera(100); } ver("contenido intacto", bajada === "hola");
   let nota1 = null;
   if (!process.env.SINVOZ) {
   await ana.di("grabar"); await ana.hasta("grabando", v => v.grabando); await espera(1200); await ana.di("grabar"); await ana.hasta("nota lista", v => !v.grabando && v.adjuntos === "nota-de-voz.ogg"); await ana.di("enviar ");

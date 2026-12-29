@@ -59,6 +59,7 @@ pub enum Accion {
     Menu(String, String),
     Pagina(String, Option<i64>, Traida),
     Detalle(Box<Detalle>, Vec<Perfil>),
+    Gente(Vec<Perfil>),
     Ultimos(Vec<Ultimo>),
     Mandado(Envio, Res<Vec<Mensaje>>),
     Orden(String, String, String, Res<Value>),
@@ -350,7 +351,7 @@ impl App {
     }
     pub fn anunciar(&self) {
         let datos = (self.yo.status != "invisible").then(|| {
-            let mut d = json!({"estado": self.yo.status});
+            let mut d = json!({"estado": self.yo.status, "sello": self.yo.sello()});
             if let Some(l) = self.llamada.as_ref().filter(|l| self.canales.get(&l.canal).is_some_and(|c| c.server_id.is_some())) {
                 (d["voz"], d["mudo"], d["sordo"], d["directo"]) = (json!(huella(&l.canal)), json!(self.mudo), json!(self.sordo), json!(l.en_directo()));
             }
@@ -1274,6 +1275,7 @@ impl App {
             if let Some(p) = p.into_iter().next() {
                 self.perfiles.insert(p.id.clone(), p.clone());
                 self.yo = p;
+                self.anunciar();
             }
             self.pintar();
             self.mi_perfil();
@@ -2473,6 +2475,16 @@ impl App {
                 }
                 Ok(())
             }
+            Accion::Gente(l) => {
+                if let Some(p) = l.iter().find(|p| p.id == self.yo.id) {
+                    self.yo = p.clone();
+                    self.anunciar();
+                }
+                self.conocer(l);
+                self.pintar();
+                self.pintar_llamada();
+                Ok(())
+            }
             Accion::Ultimos(l) => {
                 self.ultimos = l.into_iter().map(|u| (u.channel_id.clone(), u)).collect();
                 Ok(self.pintar_lateral())
@@ -2701,9 +2713,22 @@ impl App {
         Ok(())
     }
     fn entran(&mut self, v: &Value) {
+        let mut viejos = HashSet::new();
         for (k, x) in v.as_object().into_iter().flatten() {
             let v = Vivo::de(x["metas"].as_array().or(x.as_array()).map_or(&[], |m| m));
+            let nuevo = !v.sello.is_empty() && self.linea.get(k).is_none_or(|a| a.sello != v.sello);
+            if nuevo && self.perfiles.get(k).is_some_and(|p| p.sello() != v.sello) {
+                viejos.insert(k.clone());
+            }
             self.linea.insert(k.clone(), v);
+        }
+        if !viejos.is_empty() {
+            let (api, bus) = (self.api.clone(), self.bus.clone());
+            lanzar(async move {
+                if let Ok(l) = chats::perfiles(&api, viejos).await {
+                    bus.enviar(Accion::Gente(l));
+                }
+            });
         }
     }
     fn notificar(&self, m: &Mensaje) {
