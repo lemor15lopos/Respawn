@@ -20,7 +20,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        parte: [windows, web, pruebas-windows, pruebas-web]
+        parte: [windows, web, movil, pruebas-windows, pruebas-web]
     env:
       PARTE: ${{ matrix.parte }}
     steps:
@@ -49,6 +49,14 @@ jobs:
           bash compilar.sh test --locked -p respawn --features prueba
           bash compilar.sh build --locked --release -p respawn
           cp "$LOCALAPPDATA/respawn-target/release/respawn.exe" ../Respawn.exe
+          bash compilar.sh test --locked -p respawn --lib --features prueba --no-run --message-format=json > ../t.json
+          cp "$(node -e 'for(const l of require("fs").readFileSync("../t.json","utf8").split("\n"))try{const o=JSON.parse(l);if(o.executable&&o.profile.test)console.log(o.executable)}catch{}' | tail -1 | xargs -0 cygpath -u | tr -d '\n')" ../Respawn-pruebas.exe
+      - name: APK sin firmar
+        if: matrix.parte == 'movil'
+        run: |
+          rustup target add aarch64-linux-android --toolchain stable-x86_64-pc-windows-gnullvm
+          CODIGO=14 HILOS=4 bash rust/movil/crear_apk.sh
+          cp rust/movil/salida/alineado.apk Respawn-sin-firmar.apk
       - name: Herramientas y web
         if: endsWith(matrix.parte, 'web')
         working-directory: rust
@@ -89,6 +97,8 @@ jobs:
           name: respawn-${{ matrix.parte }}
           path: |
             Respawn.exe
+            Respawn-pruebas.exe
+            Respawn-sin-firmar.apk
             salida-web/
             salida-pruebas/**/*.png
             salida-pruebas/*.log
