@@ -25,7 +25,7 @@ probar(async () => {
   let t = await texto(); ver("un solo mensaje de llamada, en curso", t.length === 1 && t[0].includes("en curso"), t);
 
   await dos.di("servidor Los Pixeles"); await dos.hasta("otro canal", v => v.titulo === "general", 9000); await dos.di("llamada entrar");
-  await uno.hasta("otra llamada en otro aparato también lo saca", v => !v.llamada, 9000); await bru.hasta("y a bru se le acaba", v => !v.llamada, 12000);
+  await uno.hasta("otra llamada en otro aparato también lo saca", v => !v.llamada, 9000); await bru.hasta("y bru se queda esperando", v => v.llamada === "Esperando a alguien", 12000); await bru.di("llamada colgar");
   t = await texto(); ver("el mensaje se cierra", t.length === 1 && /Llamada de \d+ s/.test(t[0]), t);
   await dos.di("llamada colgar"); await dos.hasta("cuelga", v => !v.llamada);
 

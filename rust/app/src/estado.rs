@@ -69,6 +69,8 @@ pub enum Accion {
 
 pub struct App {
     pub turno: u64,
+    /// Hasta cuándo valen los datos del servidor intermedio.
+    pub relevo: Option<nucleo::reloj::Instant>,
     pub api: Arc<Api>,
     pub bus: Bus,
     pub vivo: UnboundedSender<Orden>,
@@ -257,7 +259,7 @@ impl App {
             api, bus, vivo, cola, yo: Perfil::default(), guardado: Guardado::default(), servidores: vec![], canales: HashMap::new(), amistades: vec![], grupos: HashMap::new(), grupo: String::new(),
             perfiles: HashMap::new(), bloqueados: HashSet::new(), linea: HashMap::new(), detalle: None, detalles: HashMap::new(), paginas: vec![], ultimos: HashMap::new(), cargando: false, cargando_mas: false, por_marcar: 0, no_leido: None, salto: None, enviados: 0, juego: String::new(), jugando: None, mirado: None, preguntado: false, cargado: None, canal: None, mensajes: vec![],
             reacciones: vec![], escribiendo: HashMap::new(), avisado: None, respuesta: None, hay_mas: false, atento: true, aviso_hasta: None,
-            invitacion: None, refrescar: None, adjuntos: vec![], recorte: None, borradores: HashMap::new(), destapados: HashSet::new(), vistas: HashMap::new(), primer_nuevo: None, fotos: HashMap::new(), pidiendo: HashSet::new(), llamada: None, turno: 0, grabadora: None, sonando: None, en_pausa: None, aparatos: Default::default(), seccion: Default::default(), probando: false, mudo: false, sordo: false, mudo_antes: false, silencio: None, aspecto: Aspecto::cargar(), entrante: None, voz, sonidos: Sonidos::default(),
+            invitacion: None, refrescar: None, adjuntos: vec![], recorte: None, borradores: HashMap::new(), destapados: HashSet::new(), vistas: HashMap::new(), primer_nuevo: None, fotos: HashMap::new(), pidiendo: HashSet::new(), llamada: None, turno: 0, relevo: None, grabadora: None, sonando: None, en_pausa: None, aparatos: Default::default(), seccion: Default::default(), probando: false, mudo: false, sordo: false, mudo_antes: false, silencio: None, aspecto: Aspecto::cargar(), entrante: None, voz, sonidos: Sonidos::default(),
         }
     }
     pub fn ui(&self, f: impl FnOnce(&Datos) + Send + 'static) {

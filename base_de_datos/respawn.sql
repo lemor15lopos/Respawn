@@ -1934,4 +1934,30 @@ do $$ begin
   perform cron.schedule('respawn','15 seconds','select public.bot_tick()');
   perform cron.schedule('respawn-limpieza','0 4 * * *','delete from cron.job_run_details where start_time<now()-interval ''1 day''');
 exception when others then raise notice 'Sin pg_cron no hay recordatorios, sorteos ni cumpleaños'; end $$;
+
+-- ---------- servidor intermedio de llamadas (Cloudflare TURN) ----------
+-- La clave se pone una vez:  update public.relevo_config set clave='<id>', secreto='<token>';
+create table if not exists public.relevo_config(id boolean primary key default true check(id),clave text,secreto text,ice jsonb,hasta timestamptz,intento timestamptz);
+insert into public.relevo_config default values on conflict do nothing;
+alter table public.relevo_config enable row level security;
+revoke all on public.relevo_config from anon, authenticated;
+do $$ begin create extension if not exists http with schema extensions; exception when others then raise notice 'Activa http en Database > Extensions'; end $$;
+-- Datos temporales (24 h) para quien ha entrado; se piden como mucho una vez cada 12 h y sirven para todos.
+create or replace function public.relevo() returns jsonb language plpgsql security definer set search_path='' as $$
+declare c public.relevo_config; r record;
+begin
+  if auth.uid() is null then raise exception 'No tienes permiso'; end if;
+  select * into c from public.relevo_config;
+  if c.clave is not null and coalesce(c.hasta,now())<now()+interval '12 hours' and coalesce(c.intento,'-infinity')<now()-interval '1 minute' and pg_try_advisory_xact_lock(7310) then
+    begin
+      perform extensions.http_set_curlopt('CURLOPT_TIMEOUT_MS','2000');
+      select x.status,x.content into r from extensions.http(('POST','https://rtc.live.cloudflare.com/v1/turn/keys/'||c.clave||'/credentials/generate-ice-servers',array[extensions.http_header('Authorization','Bearer '||c.secreto)],'application/json','{"ttl":86400}')::extensions.http_request) x;
+      if r.status between 200 and 299 and jsonb_typeof(r.content::jsonb->'iceServers')='array' then
+        update public.relevo_config set ice=r.content::jsonb->'iceServers',hasta=now()+interval '24 hours',intento=now() returning * into c;
+      else update public.relevo_config set intento=now(); end if;
+    exception when others then update public.relevo_config set intento=now(); end;
+  end if;
+  return case when c.hasta>now()+interval '1 hour' then coalesce(c.ice,'[]') else '[]'::jsonb end;
+end $$;
+revoke all on function public.relevo() from public, anon; grant execute on function public.relevo() to authenticated;
 select 'Respawn está al día' as resultado;

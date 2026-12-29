@@ -52,7 +52,7 @@ class Web extends App {
     const guardada = path.join(this.datos, "sesion.json"), base = "http://127.0.0.1:" + PUERTO;
     fs.mkdirSync(path.join(this.datos, "Downloads"), { recursive: true });
     this.c = await (await navegador).newContext({ viewport: { width: 1180, height: 760 }, permissions: ["microphone", "camera", "notifications", "clipboard-read", "clipboard-write"], acceptDownloads: true, storageState: fs.existsSync(guardada) ? guardada : undefined });
-    await this.c.addInitScript(u => { window.RESPAWN_URL = u; document.hasFocus = () => false; ServiceWorkerRegistration.prototype.showNotification = async (t, o) => { window.AVISO = t + "\n" + o.body; }; if (window.speechSynthesis) speechSynthesis.speak = x => { window.DICHO = x.text; }; Element.prototype.requestPointerLock = async () => {}; Element.prototype.requestFullscreen = async function () { window.LLENA = this.id; }; }, base);
+    await this.c.addInitScript(u => { window.RESPAWN_URL = u[0]; window.SOLO_RELEVO = u[1]; document.hasFocus = () => false; ServiceWorkerRegistration.prototype.showNotification = async (t, o) => { window.AVISO = t + "\n" + o.body; }; if (window.speechSynthesis) speechSynthesis.speak = x => { window.DICHO = x.text; }; Element.prototype.requestPointerLock = async () => {}; Element.prototype.requestFullscreen = async function () { window.LLENA = this.id; }; }, [base, !!process.env.SOLO_RELEVO]);
     this.w = await this.c.newPage();
     this.w.on("console", m => (m.type() === "error" || process.env.VER) && !/404|400/.test(m.text()) && console.log(`[${this.n}] ${m.text().slice(0, 900)}`));
     this.w.on("pageerror", e => console.log(`[${this.n}] ${String(e.stack || e).slice(0, 1500)}`));

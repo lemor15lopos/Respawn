@@ -41,6 +41,8 @@ fn poner_hablantes(d: &Datos, l: Vec<Hablante>) {
     }
 }
 
+/// Lo que se espera a solas en una llamada privada o de grupo antes de salir.
+const ESPERA: Duration = Duration::from_secs(if cfg!(feature = "prueba") { 20 } else { 180 });
 const LLAMANDO: &str = "📞 Llamando…";
 const EN_CURSO: &str = "📞 Llamada en curso";
 const PERDIDA: &str = "📞 Llamada perdida";
@@ -79,6 +81,8 @@ pub struct EnLlamada {
     inicio: Option<Instant>,
     llamar: Option<Instant>,
     limite: Option<Instant>,
+    /// Desde cuándo no hay nadie más; en los servidores no cuenta.
+    solo: Option<Instant>,
     contestando: bool,
     sin_micro: bool,
     emite: [bool; 2],
@@ -178,6 +182,17 @@ impl App {
         let m: Vec<Value> = self.api.leer("members", &[("server_id", &format!("eq.{s}")), ("select", "user_id")]).await?;
         Ok(m.iter().filter_map(|m| m["user_id"].as_str().map(Into::into)).collect())
     }
+    /// Los datos del servidor intermedio para redes que no dejan conectar directamente. Sin ellos se llama igual.
+    async fn pedir_relevo(&mut self) {
+        if self.relevo.is_some_and(|t| t > Instant::now()) {
+            return;
+        }
+        let r = tokio::select! { r = self.api.rpc("relevo", json!({})) => r.ok(), _ = nucleo::reloj::sleep(Duration::from_secs(3)) => None };
+        if let Some(v) = r {
+            voz::relevo(&v);
+            self.relevo = Some(Instant::now() + Duration::from_secs(if v.as_array().is_some_and(|l| !l.is_empty()) { 3600 } else { 300 }));
+        }
+    }
     fn unir_sala(&mut self, sala: String) {
         let Some(l) = &mut self.llamada else { return };
         l.sala = sala.clone();
@@ -195,6 +210,7 @@ impl App {
         let c = self.canales.get(canal).cloned().ok_or_else(|| Fallo("Ese chat ya no está disponible".into()))?;
         let permitidos = self.miembros_de(&c).await?;
         self.traer_perfiles(permitidos.iter().cloned()).await?;
+        self.pedir_relevo().await;
         let v = voz::Llamada::new(nucleo::reloj::nuevo_id(), self.voz.clone(), pintor(&self.bus));
         v.mudo(self.mudo);
         v.sordo(self.sordo);
@@ -205,7 +221,7 @@ impl App {
         self.turno = (self.turno + 1).max(chrono::Utc::now().timestamp_millis() as u64);
         self.llamada = Some(EnLlamada {
             canal: canal.into(), sala: String::new(), v, gente: HashMap::new(), unidos: HashSet::new(), ausentes: HashMap::new(), permitidos, hablan: HashSet::new(), n: 0, turno: self.turno, dentro: false,
-            mensaje: None, inicio: None, llamar: None, limite: Some(Instant::now() + Duration::from_secs(20)), contestando, sin_micro: false, emite: [false; 2], desde: None, segundos: u64::MAX, red: Default::default(), avisado: None, sonidos: HashMap::new(), suenan: HashSet::new(),
+            mensaje: None, inicio: None, llamar: None, limite: Some(Instant::now() + Duration::from_secs(20)), solo: None, contestando, sin_micro: false, emite: [false; 2], desde: None, segundos: u64::MAX, red: Default::default(), avisado: None, sonidos: HashMap::new(), suenan: HashSet::new(),
         });
         sistema::en_llamada(true);
         self.unir_sala(format!("llamada:{canal}"));
@@ -230,8 +246,13 @@ impl App {
         if primera {
             l.dentro = true;
             l.limite = None;
-            if self.canales.get(&l.canal).is_some_and(|c| c.server_id.is_none()) && !l.contestando {
-                l.llamar = Some(Instant::now() + Duration::from_millis(900));
+            if self.canales.get(&l.canal).is_some_and(|c| c.server_id.is_none()) {
+                if l.gente.is_empty() {
+                    l.solo = Some(Instant::now());
+                }
+                if !l.contestando {
+                    l.llamar = Some(Instant::now() + Duration::from_millis(900));
+                }
             }
             self.anunciar();
         }
@@ -279,7 +300,7 @@ impl App {
         let Some(l) = self.llamada.as_mut().filter(|l| l.v.ses != ses && (l.turno, l.v.ses.as_str()) < (n, ses)) else { return };
         let misma = l.canal == canal;
         if let Some(m) = l.mensaje.take_if(|_| misma) {
-            let datos = json!({"para": ses, "mensaje": m, "lleva": l.inicio.map(|i| i.elapsed().as_secs())});
+            let datos = json!({"para": ses, "mensaje": m, "suena": l.limite.is_some(), "lleva": l.inicio.map(|i| i.elapsed().as_secs())});
             let _ = self.vivo.send(Orden::Emitir { canal: self.mi_sala(), evento: "relevo".into(), datos });
         }
         // Sin «adiós», la otra persona no cuelga antes de ver entrar al aparato nuevo.
@@ -296,7 +317,7 @@ impl App {
             l.inicio = Instant::now().checked_sub(Duration::from_secs(s)).or(l.inicio);
         } else if l.inicio.is_some() {
             self.anotar(m, EN_CURSO).await;
-        } else {
+        } else if d["suena"] == true {
             l.limite = Some(Instant::now() + Duration::from_secs(40));
             self.repetir("saliente");
         }
@@ -327,7 +348,8 @@ impl App {
         };
         for s in fuera {
             if l.gente.contains_key(&s) {
-                l.ausentes.entry(s).or_insert_with(|| Instant::now() + Duration::from_secs(8));
+                let margen = if l.unidos.contains(&s) { 8 } else { 2 };
+                l.ausentes.entry(s).or_insert_with(|| Instant::now() + Duration::from_secs(margen));
             }
         }
         let mut nuevos = false;
@@ -344,6 +366,7 @@ impl App {
                 Some(a) => *a = p,
                 None => {
                     nuevos = true;
+                    l.solo = None;
                     relevados.extend(antes.iter().filter(|a| a.1 == p.uid).map(|a| a.0.clone()));
                     l.v.par(ses);
                     l.v.volumen(ses, self.guardado.volumenes.get(&p.uid).copied().unwrap_or(100) as f32 / 100.0);
@@ -395,7 +418,7 @@ impl App {
         self.anunciar();
         self.pintar_llamada();
         if let Some(m) = l.mensaje {
-            let t = l.inicio.map_or(PERDIDA.into(), |i| match i.elapsed().as_secs() {
+            let t = l.inicio.map_or(PERDIDA.into(), |i| match l.solo.unwrap_or_else(Instant::now).saturating_duration_since(i).as_secs() {
                 s @ 0..60 => format!("📞 Llamada de {s} s"),
                 s => format!("📞 Llamada de {} min", (s + 30) / 60),
             });
@@ -408,13 +431,21 @@ impl App {
         if l.gente.remove(ses).is_none() {
             return;
         }
-        l.unidos.remove(ses);
+        let hablamos = l.unidos.remove(ses);
         l.v.quitar(ses);
-        let solo = l.gente.is_empty() && self.canales.get(&l.canal).is_none_or(|c| c.server_id.is_none() && !c.es_grupo());
-        self.sonar("sale");
-        if solo {
-            self.colgar().await;
+        if l.gente.is_empty() && self.canales.get(&l.canal).is_none_or(|c| c.server_id.is_none()) {
+            l.solo = Some(Instant::now());
+            // Parecía dentro, pero ya se iba: hay que llamarle.
+            if !hablamos && l.mensaje.is_none() && !l.contestando && l.desde.is_none_or(|t| t.elapsed() < Duration::from_secs(12)) {
+                (l.llamar, l.inicio, l.desde) = (Some(Instant::now()), None, None);
+            }
+            self.ui(|d| {
+                d.set_llamada_tiempo("".into());
+                d.set_llamada_red(0);
+                d.set_llamada_ping("".into());
+            });
         }
+        self.sonar("sale");
         self.pintar_llamada();
     }
     pub async fn evento_llamada(&mut self, canal: &str, evento: &str, mut datos: Value) {
@@ -466,7 +497,11 @@ impl App {
         }
         let aqui = self.llamada.as_ref().filter(|l| l.canal == m.channel_id);
         if m.content == RECHAZADA && !grupo && aqui.is_some_and(|l| l.inicio.is_none()) {
-            self.colgar().await;
+            if let Some(l) = &mut self.llamada {
+                l.limite = None;
+            }
+            self.sonidos.parar();
+            self.pintar_llamada();
             return self.avisar("Ha rechazado la llamada");
         }
         let privado = self.canales.get(&m.channel_id).is_some_and(|c| c.server_id.is_none());
@@ -609,8 +644,9 @@ impl App {
         let Some(l) = &mut self.llamada else { return };
         let idos: Vec<String> = l.ausentes.iter().filter(|(s, t)| **t < ahora && !l.unidos.contains(*s)).map(|(s, _)| s.clone()).collect();
         let vencida = l.limite.is_some_and(|t| t < ahora);
-        let (dentro, canal) = (l.dentro, l.canal.clone());
-        if l.inicio.is_some() || !l.gente.is_empty() {
+        let (dentro, canal, mensaje) = (l.dentro, l.canal.clone(), l.mensaje);
+        let nadie = l.solo.is_some_and(|t| t + ESPERA < ahora);
+        if l.solo.is_none() && (l.inicio.is_some() || !l.gente.is_empty()) {
             let s = l.desde.get_or_insert(ahora).elapsed().as_secs();
             if s != l.segundos {
                 l.segundos = s;
@@ -670,9 +706,20 @@ impl App {
         for s in idos {
             self.fuera(&s).await;
         }
-        if vencida {
+        if nadie || vencida && !dentro {
             self.colgar().await;
-            return self.avisar(if dentro { "No contesta" } else { "No se pudo entrar en la llamada" });
+            return self.avisar(if dentro { "Has salido de la llamada: no se ha unido nadie" } else { "No se pudo entrar en la llamada" });
+        }
+        if vencida {
+            if let Some(l) = &mut self.llamada {
+                l.limite = None;
+            }
+            self.sonidos.parar();
+            self.avisar("No contesta");
+            if let Some(m) = mensaje {
+                self.anotar(m, PERDIDA).await;
+            }
+            return self.pintar_llamada();
         }
         if llama {
             match self.api.crear::<Mensaje>("messages", json!({"channel_id": canal, "content": LLAMANDO})).await {
@@ -737,7 +784,7 @@ impl App {
         let emite = l.emite;
         let sonidos: HashMap<String, i32> = l.suenan.iter().map(|f| (f.clone(), l.sonidos.get(f).copied().unwrap_or(100))).collect();
         let titulo = self.canales.get(&l.canal).map(|c| self.titulo(c)).unwrap_or_default();
-        let estado = if !l.dentro { "Conectando…" } else if l.mensaje.is_some() && l.inicio.is_none() { "Llamando…" } else if l.gente.is_empty() && l.desde.is_none() { "Esperando a alguien" } else { "En llamada" };
+        let estado = if !l.dentro { "Conectando…" } else if l.mensaje.is_some() && l.inicio.is_none() && l.limite.is_some() { "Llamando…" } else if l.gente.is_empty() && (l.desde.is_none() || l.solo.is_some()) { "Esperando a alguien" } else { "En llamada" };
         let canal = l.canal.clone();
         let sitio = match self.canales.get(&l.canal).and_then(|c| c.server_id.as_ref()).and_then(|s| self.servidores.iter().find(|x| x.id == *s)) {
             Some(s) => format!("{titulo} · {}", s.name),

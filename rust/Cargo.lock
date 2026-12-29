@@ -3276,6 +3276,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "md-5"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "69b6441f590336821bb897fb28fc622898ccceb1d6cea3fde5ea86b090c4de98"
+dependencies = [
+ "cfg-if",
+ "digest 0.11.3",
+]
+
+[[package]]
 name = "memchr"
 version = "2.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3517,7 +3527,7 @@ dependencies = [
 
 [[package]]
 name = "nucleo"
-version = "5.0.2"
+version = "5.0.3"
 dependencies = [
  "futures-util",
  "js-sys",
@@ -4852,7 +4862,7 @@ dependencies = [
 
 [[package]]
 name = "respawn"
-version = "5.0.2"
+version = "5.0.3"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -4883,7 +4893,7 @@ dependencies = [
 
 [[package]]
 name = "respawn_movil"
-version = "5.0.2"
+version = "5.0.3"
 dependencies = [
  "respawn",
  "slint",
@@ -6507,18 +6517,23 @@ version = "0.1.0"
 dependencies = [
  "aec3",
  "cpal",
+ "hmac",
  "js-sys",
  "limpia",
+ "md-5",
  "openh264",
  "opus-pure",
  "serde_json",
+ "sha1 0.11.0",
  "socket2",
  "str0m",
  "tokio",
+ "tokio-rustls",
  "voz",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
+ "webpki-roots 1.0.12",
  "windows",
  "windows-core",
 ]

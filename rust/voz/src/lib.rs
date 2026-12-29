@@ -20,6 +20,8 @@ pub mod marca;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod notas;
 #[cfg(not(target_arch = "wasm32"))]
+mod relevo;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod sonidos;
 #[cfg(not(target_arch = "wasm32"))]
 mod video;
@@ -33,6 +35,8 @@ mod nativo {
 use super::*;
 use audio::{Audio, Mesa, Trama, PAN};
 pub use audio::{aparatos, elegir, hablar, limpiar, nombre_tecla, pulsada};
+pub use relevo::relevo;
+use relevo::Relevo;
 pub use video::{captura, fuentes, Cuadro, Fuente, Pintor};
 use video::{Emisor, Receptor, TramaV, SON};
 use opus_pure::{OpusDecoder, MAX_PACKET_SAMPLES};
@@ -420,10 +424,14 @@ impl Par {
         let Ok(puerto) = s.local_addr().map(|a| a.port()) else { return true };
         let local = SocketAddr::new(ip_local().await.unwrap_or([127, 0, 0, 1].into()), puerto);
         let mut rtc = Rtc::builder().clear_codecs().enable_opus(true, false).enable_h264(true).set_reordering_size_audio(4).set_stats_interval(Some(Duration::from_secs(2))).build(Instant::now());
-        if let Ok(c) = Candidate::host(local, "udp") {
-            rtc.add_local_candidate(c);
+        let (publica, mut relevo) = tokio::join!(publica(&s), Relevo::abrir());
+        let propias = [Candidate::host(local, "udp").ok(), publica.and_then(|a| Candidate::server_reflexive(a, local, "udp").ok())];
+        if !(cfg!(feature = "prueba") && std::env::var_os("SOLO_RELEVO").is_some()) {
+            propias.into_iter().flatten().for_each(|c| {
+                rtc.add_local_candidate(c);
+            });
         }
-        if let Some(c) = publica(&s).await.and_then(|a| Candidate::server_reflexive(a, local, "udp").ok()) {
+        if let Some(c) = relevo.as_ref().and_then(|r| Candidate::relayed(r.dir, local, "udp").ok()) {
             rtc.add_local_candidate(c);
         }
         let mut oferta = if self.educado { None } else { self.ofrecer(&mut rtc, false) };
@@ -437,7 +445,10 @@ impl Par {
             let plazo = loop {
                 match rtc.poll_output() {
                     Ok(Output::Timeout(t)) => break t,
-                    Ok(Output::Transmit(t)) => drop(s.send_to(&t.contents, t.destination).await),
+                    Ok(Output::Transmit(t)) => match &relevo {
+                        Some(r) if t.source == r.dir => r.enviar(t.destination, t.contents.to_vec()),
+                        _ => drop(s.send_to(&t.contents, t.destination).await),
+                    },
                     Ok(Output::Event(e)) => self.evento(e),
                     Err(e) => {
                         eprintln!("llamada: {e}");
@@ -468,6 +479,10 @@ impl Par {
                     let Ok((n, source)) = r else { continue };
                     let Ok(contents) = buf[..n].try_into() else { continue };
                     let _ = rtc.handle_input(Input::Receive(Instant::now(), Receive { proto: Protocol::Udp, source, destination: local, contents }));
+                }
+                (source, b) = Relevo::recibir(&mut relevo) => {
+                    let (Some(r), Ok(contents)) = (&relevo, b.as_slice().try_into()) else { continue };
+                    let _ = rtc.handle_input(Input::Receive(Instant::now(), Receive { proto: Protocol::Udp, source, destination: r.dir, contents }));
                 }
                 _ = tokio::time::sleep_until(plazo.into()) => drop(rtc.handle_input(Input::Timeout(Instant::now()))),
                 t = voz.recv() => {

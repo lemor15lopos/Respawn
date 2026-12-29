@@ -14,6 +14,7 @@ use aparatos::{ajustes, deja_hablar, firma, Ajustes};
 pub use aparatos::{aparatos, camaras, elegir, elegir_camara, hablar, limpiar, nombre_tecla, pulsada};
 use audio::pico;
 use micro::Voz;
+pub use par::relevo;
 use par::{Orden, Par};
 use serde_json::Value;
 use std::{

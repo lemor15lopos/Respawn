@@ -28,8 +28,8 @@ probar(async s => {
   await ana.di("llamada pan"); await ana.hasta("ana ve lo que transmite", v => v.videos.some(x => (m => m && +m[1] >= 300 && Math.abs(m[1] / m[2] - 16 / 9) < 0.05)(/^Tu pantalla (\d+)x(\d+)/.exec(x))), 12000); await bru.hasta("bru ve la pantalla de ana", v => v.videos.some(x => /^Pantalla de ana \d{3}/.test(x)), 12000); await bru.foto("11-video");
   await ana.foto("7-llamada"); await bru.di("llamada cam"); await ana.di("llamada pan"); await ana.hasta("al apagar desaparece", v => !v.videos.length); await bru.hasta("y en el otro también", v => !v.videos.length);
   await bru.di("llamada mudo"); await ana.hasta("silenciado en los dos lados", v => v.hablantes.includes("bru+-"));
-  await espera(1500); await ana.di("llamada colgar"); await bru.hasta("al colgar uno se acaba", v => v.llamada === ""); await bru.hasta("queda la duración", v => /^ana: 📞 Llamada de \d+ s/.test(v.mensajes.at(-1)));
-  await ana.di("llamada entrar"); await bru.hasta("segunda llamada", v => v.entrante === "ana", 8000); await bru.di("llamada rechazar"); await ana.hasta("rechazada", v => v.llamada === "" && v.aviso === "Ha rechazado la llamada");
+  await espera(1500); await ana.di("llamada colgar"); await bru.hasta("al colgar uno, el otro se queda", v => v.llamada === "Esperando a alguien"); await bru.di("llamada colgar"); await bru.hasta("queda la duración", v => /^ana: 📞 Llamada de \d+ s/.test(v.mensajes.at(-1)));
+  await ana.di("llamada entrar"); await bru.hasta("segunda llamada", v => v.entrante === "ana", 8000); await bru.di("llamada rechazar"); await ana.hasta("rechazada", v => v.llamada === "Esperando a alguien" && v.aviso === "Ha rechazado la llamada"); await ana.di("llamada colgar");
   }
   await ana.formulario("abrir:servidores", { nombre: "Los Pixeles" }, "servidor-crear");
   await ana.hasta("crea servidor", v => v.servidores.length === 1 && v.lista.includes("general") && v.titulo === "general");

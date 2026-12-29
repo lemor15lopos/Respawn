@@ -127,13 +127,22 @@ impl Drop for Conexion {
     }
 }
 fn ice() -> JsValue {
-    let i = ver(&ver(&ventana(), "CONFIG"), "ice");
-    if i.is_object() { i } else { js(json!([{"urls": ["stun:stun.l.google.com:19302", "stun:stun.cloudflare.com:3478"]}])) }
+    let mut l = vec![json!({"urls": ["stun:stun.l.google.com:19302", "stun:stun.cloudflare.com:3478"]})];
+    RELEVO.with_borrow(|r| l.extend(r.iter().filter(|s| s["username"].is_string()).cloned()));
+    js(json!(l))
+}
+thread_local!(static RELEVO: RefCell<Vec<Value>> = const { RefCell::new(vec![]) });
+/// Los servidores intermedios, con el formato `iceServers`.
+pub fn relevo(v: &Value) {
+    RELEVO.set(v.as_array().cloned().unwrap_or_default());
 }
 impl Conexion {
     fn new(d: &Rc<Dentro>, v: &Rc<Vista>) -> Res<(Self, UnboundedReceiver<Suceso>)> {
         let c = RtcConfiguration::new();
         c.set_ice_servers(&ice());
+        if cfg!(feature = "prueba") && ver(&ventana(), "SOLO_RELEVO").is_truthy() {
+            poner(&c, "iceTransportPolicy", "relay");
+        }
         let pc = RtcPeerConnection::new_with_configuration(&c)?;
         let (tx, sucesos) = unbounded_channel();
         let (n, u) = (tx.clone(), tx.clone());

@@ -10,7 +10,7 @@ bash ../compilar.sh build --release --target aarch64-linux-android -p respawn_mo
 S=salida; rm -rf $S; mkdir -p ../../programa $S/clases $S/gen $S/apk/lib/arm64-v8a
 cp "$LAD/respawn-target/aarch64-linux-android/release/librespawn_movil.so" $S/apk/lib/arm64-v8a/
 "$H/aapt2" compile --dir android/res -o $S/res.zip
-"$H/aapt2" link -o $S/base.apk -I "$PLAT" --manifest android/AndroidManifest.xml --java $S/gen --min-sdk-version 29 --target-sdk-version 34 --version-code "${CODIGO:-1}" --version-name 5.0.2 $S/res.zip
+"$H/aapt2" link -o $S/base.apk -I "$PLAT" --manifest android/AndroidManifest.xml --java $S/gen --min-sdk-version 29 --target-sdk-version 34 --version-code "${CODIGO:-1}" --version-name 5.0.3 $S/res.zip
 "$JAVA_HOME/bin/javac" -nowarn -encoding UTF-8 --release 11 -classpath "$PLAT" -d $S/clases $(find android/java $S/gen -name '*.java')
 "$H/d8.bat" --release --min-api 29 --lib "$PLAT" --output $S/apk $(find $S/clases -name '*.class')
 cp $S/base.apk $S/junto.apk
