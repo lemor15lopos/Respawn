@@ -39,7 +39,7 @@ jobs:
           rustup toolchain install stable-x86_64-pc-windows-gnullvm --profile minimal --target wasm32-unknown-unknown --no-self-update
           mkdir -p "$LOCALAPPDATA/llvm-mingw" "$LOCALAPPDATA/worker-build"
           gh release download 20261215 -R mstorsjo/llvm-mingw -p "$LLVM.zip"
-          unzip -q "$LLVM.zip" -d "$LOCALAPPDATA/llvm-mingw"
+          /c/Windows/System32/tar.exe -xf "$LLVM.zip" -C "$LOCALAPPDATA/llvm-mingw"
       - name: Programa y pruebas unitarias
         if: matrix.parte == 'windows'
         working-directory: rust
