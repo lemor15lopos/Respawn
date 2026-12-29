@@ -72,7 +72,7 @@ pub fn oir(bus: &Bus) {
         Some("entrante") => e.prevent_default(),
         _ => {}
     });
-    en(&d, "close", |e: Event| if donde(&e).is_some_and(|f| f.id() == "dlg") {
+    en(&d, "close", |e: Event| if donde(&e).is_some_and(|f| f.id() == "dlg") && !super::vista::CERRADO.take() {
         Datos.set_dialogo(false);
     });
     en(&d, "scroll", |e: Event| {

@@ -622,12 +622,15 @@ pub fn dialogo() -> Trozos {
     }
     r
 }
+// El aviso de cierre llega más tarde: si lo hemos cerrado nosotros, no debe cerrar la ventana que se abra después
+thread_local!(pub static CERRADO: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
 pub fn tras_dialogo() {
     let (Some(d), si) = (como::<HtmlDialogElement>("#dlg"), Datos.get_dialogo()) else { return };
     if si && !d.open() {
         let _ = if Datos.get_lateral() { d.show_modal() } else { d.show_modal() };
         super::al_frente();
     } else if !si && d.open() {
+        CERRADO.set(true);
         d.close();
     }
     if si {

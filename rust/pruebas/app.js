@@ -52,7 +52,8 @@ probar(async s => {
   await ana.di("pulsar rol-nuevo"); let r = await ana.hasta("editor de rango", v => v.dialogoTitulo === "Rango");
   await ana.di("campo nombre=Jefes"); await ana.di("campo color=#ff8800"); await ana.di("campo rango=9"); await ana.di("campo p_messages=1"); await ana.foto("2-rango");
   await ana.di("pulsar " + r.campos.find(c => c.includes("rol-guardar")).split("|")[1]); await ana.hasta("guarda el rango", v => v.dialogoTitulo !== "Rango"); await ana.di("cerrar"); await ana.hasta("se cierra", v => !v.dialogo);
-  await ana.di("miembro bru"); r = await ana.hasta("ficha de miembro", v => v.dialogo && v.campos.some(c => c.includes("|Jefes|")));
+  for (let i = 0; i < 6; i++) { await ana.di("miembro bru"); await ana.hasta("se abre " + i, v => v.dialogo); await ana.di("cerrar"); }
+  await ana.di("miembro bru"); await espera(400); ver("cerrar y abrir seguido no la cierra", (await ana.ver()).dialogo); r = await ana.hasta("ficha de miembro", v => v.dialogo && v.campos.some(c => c.includes("|Jefes|")));
   await ana.di(`campo ${r.campos.find(c => c.includes("|Jefes|")).split("|")[1]}=1`); await ana.di("pulsar " + r.campos.find(c => c.includes("|rangos:")).split("|")[1]);
   await bru.hasta("con rango ya puede escribir", v => v.pista === "Mensaje para avisos"); await ana.hasta("grupo del rango", v => v.miembros.includes("Jefes — 1"));
 

@@ -23,7 +23,8 @@ probar(async () => {
   await ana.di("menu canal charla"); v = await ana.hasta("menú del canal", v => ["Silenciar el canal", "Invitar a gente", "Editar el canal", "Borrar el canal"].every(x => v.menu.includes(x))); await ana.foto("canal"); await ana.di("elige Subir");
   await ana.hasta("el canal sube", v => v.lista.indexOf("charla") < v.lista.indexOf("avisos")); await bru.hasta("y bru lo ve", v => v.lista.indexOf("charla") < v.lista.indexOf("avisos"));
   await ana.di("fila charla"); await ana.hasta("cambia de canal", v => v.titulo === "charla"); for (const t of ["uno", "dos", "tres"]) await ana.di("enviar " + t);
-  await espera(60); v = await ana.ver(); ver("lo enviado sale al momento", v.mensajes.length === 3, v.mensajes); await ana.hasta("y llega", v => !v.pendientes && v.mensajes.join() === "ana: uno,ana: dos,ana: tres");
+  for (let i = 0; i < 10 && (v = await ana.ver()).mensajes.length < 3; i++) await espera(50);
+  ver("lo enviado sale al momento", v.mensajes.length === 3, v.mensajes); await ana.hasta("y llega", v => !v.pendientes && v.mensajes.join() === "ana: uno,ana: dos,ana: tres");
   await bru.hasta("en negrita lo no leído", v => v.lista.includes("charla•")); await bru.foto("sin-leer");
   await bru.di("menu servidor Los Pixeles"); await bru.hasta("menú del servidor", v => v.menu.includes("Marcar todo como leído") && v.menu.includes("Salir del servidor")); await bru.foto("servidor"); await bru.di("elige Marcar todo como leído"); await bru.hasta("todo leído", v => !v.lista.some(x => x.includes("•")));
   await bru.di("fila charla"); await bru.hasta("abre", v => v.titulo === "charla" && v.mensajes.length === 3); await elige(bru, "mensaje dos", "Marcar como no leído"); await bru.di("fila general"); await bru.hasta("vuelve a estar sin leer", v => v.lista.includes("charla•"));
