@@ -146,6 +146,13 @@ export global Datos {
     callback sugerir(string, int) -> [Fila];
     callback completar(string, int, Fila) -> Hecho;
     callback campo-suelto(string, string);
+    in property <string> guarda;
+    in property <string> guarda-texto;
+    in-out property <bool> cambiado;
+    in-out property <bool> insiste;
+    callback fuera();
+    callback campo-intro(int);
+    pure callback ajustes-que(string) -> [Fila];
     callback campo-texto(int, string);
     callback campo-marcado(int, bool);
     callback campo-indice(int, int);
@@ -260,7 +267,7 @@ global Iconos {
         if n == "ajustes" { return @image-url("iconos/ajustes.svg"); }
         if n == "invitar" { return @image-url("iconos/invitar.svg"); }
         if n == "registro" { return @image-url("iconos/registro.svg"); }
-        if n == "categoria" { return @image-url("iconos/plegar.svg"); }
+        if n == "categoria" || n == "plegar" { return @image-url("iconos/plegar.svg"); }
         if n == "chat" { return @image-url("iconos/chat.svg"); }
         if n == "telefono" { return @image-url("iconos/telefono.svg"); }
         if n == "responder" { return @image-url("iconos/responder.svg"); }
@@ -285,6 +292,7 @@ global Iconos {
         if n == "reloj" { return @image-url("iconos/reloj.svg"); }
         if n == "frase" { return @image-url("iconos/frase.svg"); }
         if n == "juego" { return @image-url("iconos/juego.svg"); }
+        if n == "bot" { return @image-url("iconos/bot.svg"); }
         if n == "teclado" { return @image-url("iconos/teclado.svg"); }
         if n == "derecha" { return @image-url("iconos/derecha.svg"); }
         if n == "izquierda" { return @image-url("iconos/izquierda.svg"); }
@@ -514,7 +522,7 @@ component Desplegable inherits Rectangle {
     accessible-value: root.opciones[root.indice];
     accessible-action-default => { p.show(); }
     Text { x: 14px; width: parent.width - 48px; text: root.opciones[root.indice]; color: T.texto; font-size: 15px; vertical-alignment: center; overflow: elide; }
-    Image { x: parent.width - 32px; width: 18px; height: 18px; source: @image-url("iconos/abajo.svg"); colorize: T.suave; }
+    Image { x: parent.width - 32px; width: 18px; height: 18px; source: @image-url("iconos/desplegar.svg"); colorize: T.suave; }
     ta := TouchArea { mouse-cursor: pointer; clicked => { p.show(); } }
     p := PopupWindow {
         y: root.height + 4px;
@@ -547,6 +555,7 @@ component Desplegable inherits Rectangle {
 component Casilla inherits Rectangle {
     in property <string> texto;
     in property <string> detalle;
+    in property <[string]> cara;
     in-out property <bool> marcado;
     callback cambia(bool);
     border-radius: T.chico;
@@ -560,6 +569,7 @@ component Casilla inherits Rectangle {
         padding-left: 14px;
         padding-right: 14px;
         spacing: 14px;
+        if root.cara[0] == "cara": VerticalLayout { alignment: center; Cara { width: 30px; ruta: root.cara[1]; letra: root.cara[2]; tono: Datos.tono(root.cara[3]); } }
         VerticalLayout {
             alignment: center;
             spacing: 3px;
@@ -822,7 +832,8 @@ component FilaAjuste inherits Rectangle {
     in property <Campo> c;
     property <string> tipo: c.opciones[0];
     property <bool> grupo: root.tipo == "categoria";
-    height: root.grupo ? 38px : 54px;
+    property <bool> tecla: root.tipo == "teclado";
+    height: root.grupo ? 38px : root.tecla ? 42px : 54px;
     border-radius: T.chico;
     background: root.grupo ? (tf.has-hover ? T.pasar : transparent) : tf.has-hover && c.id != "" ? T.texto.transparentize(91%) : T.pasar;
     accessible-role: button;
@@ -833,7 +844,7 @@ component FilaAjuste inherits Rectangle {
         padding-left: root.grupo ? 6px : 14px;
         padding-right: 12px;
         spacing: 12px;
-        VerticalLayout {
+        if !root.tecla: VerticalLayout {
             alignment: center;
             width: root.tipo == "cara" ? 34px : 20px;
             if root.tipo == "cara": Cara { width: 34px; ruta: c.opciones[1]; letra: c.opciones[2]; tono: Datos.tono(c.opciones[3]); }
@@ -845,10 +856,21 @@ component FilaAjuste inherits Rectangle {
             spacing: 2px;
             horizontal-stretch: 1;
             Text { text: c.texto; color: root.grupo ? T.suave : T.texto; font-size: root.grupo ? 13px : 15px; font-weight: 600; overflow: elide; }
-            if c.valor != "" && !root.grupo: Text { text: c.valor; color: T.suave; font-size: 12.5px; overflow: elide; }
+            if c.valor != "" && !root.grupo && !root.tecla: Text { text: c.valor; color: T.suave; font-size: 12.5px; overflow: elide; }
         }
         if root.grupo && c.opciones[1] != "": VerticalLayout { alignment: center; BotonIcono { height: 30px; nombre: "Subir la categoría"; dibujo: @image-url("iconos/arriba.svg"); pulsado => { Datos.pulsar(c.opciones[1]); } } }
-        if !root.grupo: VerticalLayout { alignment: center; Image { width: 16px; height: 16px; source: c.id == "" && root.tipo == "punto" ? @image-url("iconos/candado.svg") : @image-url("iconos/derecha.svg"); colorize: c.id != "" || root.tipo == "punto" ? T.suave : transparent; visible: c.id != "" || root.tipo == "punto"; } }
+        if root.tecla: VerticalLayout {
+            alignment: center;
+            Rectangle {
+                height: 26px;
+                border-radius: 6px;
+                background: T.base.transparentize(20%);
+                border-width: 1px;
+                border-color: T.linea;
+                HorizontalLayout { padding-left: 9px; padding-right: 9px; Text { text: c.valor; color: T.texto; font-size: 12.5px; font-weight: 600; vertical-alignment: center; } }
+            }
+        }
+        if !root.grupo && !root.tecla: VerticalLayout { alignment: center; Image { width: 16px; height: 16px; source: c.id == "" && root.tipo == "punto" ? @image-url("iconos/candado.svg") : @image-url("iconos/derecha.svg"); colorize: c.id != "" || root.tipo == "punto" ? T.suave : transparent; visible: c.id != "" || root.tipo == "punto"; } }
     }
 }
 
@@ -2438,8 +2460,9 @@ component Dialogo inherits Rectangle {
     property <bool> mio: Datos.pestanas[0] == "Mi perfil";
     property <string> seccion: root.ajustes ? Datos.pestanas[Datos.pestana] : "";
     property <bool> dentro: root.ajustes && Datos.dialogo-titulo != "Tus ajustes" && !Datos.dialogo-titulo.starts-with("Ajustes de ");
+    property <string> busca;
     background: root.lado ? transparent : #04050bc7;
-    TouchArea { clicked => { Datos.dialogo = false; } }
+    TouchArea { clicked => { Datos.fuera(); } }
     ventana := Rectangle {
         x: root.lado ? root.width - self.width - 10px : (root.width - self.width) / 2;
         width: root.grande ? min(960px, root.width - 48px) : root.lado ? 380px : root.ajustes ? min(560px, root.width - 12px) : min(460px, root.width - 24px);
@@ -2464,7 +2487,31 @@ component Dialogo inherits Rectangle {
                 padding-top: 22px;
                 spacing: 3px;
                 HorizontalLayout { padding-left: 11px; padding-bottom: 10px; Text { text: root.mio ? "Tus ajustes" : Datos.titulo-lista; color: T.suave; font-size: 13px; font-weight: 700; overflow: elide; horizontal-stretch: 1; } }
-                for p[i] in Datos.pestanas: VerticalLayout {
+                if root.mio: Caja { height: 36px; pista: "Buscar un ajuste"; text <=> root.busca; accepted => { if Datos.ajustes-que(root.busca).length > 0 { Datos.pulsar(Datos.ajustes-que(root.busca)[0].id); root.busca = ""; } } }
+                if root.mio: Rectangle { height: 5px; }
+                if root.busca != "" && Datos.ajustes-que(root.busca).length == 0: Text { horizontal-alignment: center; text: "Nada coincide."; color: T.suave; font-size: 13px; }
+                for f in Datos.ajustes-que(root.busca): Rectangle {
+                    height: 48px;
+                    border-radius: T.chico;
+                    background: tb.has-hover ? T.pasar : transparent;
+                    accessible-role: button;
+                    accessible-label: f.texto;
+                    accessible-action-default => { Datos.pulsar(f.id); root.busca = ""; }
+                    HorizontalLayout {
+                        padding-left: 11px;
+                        padding-right: 8px;
+                        spacing: 11px;
+                        VerticalLayout { alignment: center; Image { width: 19px; height: 19px; source: Ajuste.icono(f.detalle); colorize: tb.has-hover ? T.texto : T.suave; } }
+                        VerticalLayout {
+                            alignment: center;
+                            horizontal-stretch: 1;
+                            Text { text: f.texto; color: T.texto; font-size: 14px; font-weight: 600; overflow: elide; }
+                            Text { text: f.detalle; color: T.suave; font-size: 12px; overflow: elide; }
+                        }
+                    }
+                    tb := TouchArea { mouse-cursor: pointer; clicked => { Datos.pulsar(f.id); root.busca = ""; } }
+                }
+                for p[i] in root.busca == "" ? Datos.pestanas : []: VerticalLayout {
                     if p == "Bot" || p == "Registro": VerticalLayout { padding: 8px; padding-left: 11px; padding-right: 11px; Rectangle { height: 1px; background: T.linea; } }
                     Rectangle {
                         height: 40px;
@@ -2573,13 +2620,19 @@ component Dialogo inherits Rectangle {
                         }
                         if c.tipo == "fuentes": Origenes { property <string> cual: c.valor; elegida: self.cual; elige(x) => { self.cual = x; Datos.campo-texto(i, x); } }
                         if c.tipo == "titulo": VerticalLayout { padding-top: i == 0 ? 0px : 14px; Text { text: c.texto; color: T.texto; font-weight: 700; font-size: 16px; } }
+                        if c.tipo == "vacio": VerticalLayout {
+                            padding: 26px;
+                            spacing: 12px;
+                            HorizontalLayout { alignment: center; Rectangle { width: 52px; height: 52px; border-radius: 26px; background: T.pasar; Image { width: 24px; height: 24px; source: Iconos.de(c.opciones[0]); colorize: T.suave; } } }
+                            Text { text: c.texto; color: T.suave; font-size: 14px; wrap: word-wrap; horizontal-alignment: center; }
+                        }
                         if c.tipo == "nota": Text { text: c.texto; color: T.suave; font-size: 13px; wrap: word-wrap; }
                         if c.tipo == "texto" || c.tipo == "secreto" || c.tipo == "area" || c.tipo == "lista": Text { text: c.texto; color: T.suave; font-size: 13px; }
                         if c.tipo == "barra": HorizontalLayout { Text { text: c.texto; color: T.suave; font-size: 13px; horizontal-stretch: 1; } Text { text: round(deslizador); color: T.suave; font-size: 13px; } }
                         if c.tipo == "barra": Barra { desde: floor(c.indice / 1000); hasta: mod(c.indice, 1000); v: c.valor.to-float(); cambia(v) => { deslizador = v; Datos.campo-texto(i, round(v)); } suelta => { if c.marcado { Datos.pulsar(c.opciones[0]); } } }
-                        if c.tipo == "texto" || c.tipo == "secreto": Caja { tipo: c.tipo == "secreto" ? InputType.password : InputType.text; text: c.valor; edited(t) => { Datos.campo-texto(i, t); } }
+                        if c.tipo == "texto" || c.tipo == "secreto": Caja { tipo: c.tipo == "secreto" ? InputType.password : InputType.text; text: c.valor; pista: c.opciones[0]; edited(t) => { Datos.campo-texto(i, t); } accepted => { Datos.campo-intro(i); } }
                         if c.tipo == "area": CajaLarga { valor: c.valor; edited(t) => { Datos.campo-texto(i, t); } }
-                        if c.tipo == "casilla": Casilla { texto: c.texto; detalle: c.valor; marcado: c.marcado; cambia(v) => { Datos.campo-marcado(i, v); } }
+                        if c.tipo == "casilla": Casilla { texto: c.texto; detalle: c.valor; cara: c.opciones; marcado: c.marcado; cambia(v) => { Datos.campo-marcado(i, v); } }
                         if c.tipo == "fila": FilaAjuste { c: c; }
                         if c.tipo == "opcion": Opcion { opciones: c.opciones; indice: c.indice; elegido(n) => { Datos.campo-indice(i, n); } }
                         if c.tipo == "lista": Desplegable { opciones: c.opciones; indice: c.indice; elegido(n) => { Datos.campo-indice(i, n); } }
@@ -2587,8 +2640,27 @@ component Dialogo inherits Rectangle {
                             spacing: 8px;
                             for n in floor(c.opciones.length / 2): Boton { horizontal-stretch: 1; texto: c.opciones[n * 2 + 1]; fuerte: n == 0 && c.valor == ""; pulsado => { Datos.pulsar(c.opciones[n * 2]); } }
                         }
-                        if root.ajustes && (c.tipo == "boton" || c.tipo == "flojo" || c.tipo == "peligro") && !(c.id == "salir" && root.grande): HorizontalLayout { alignment: root.grande ? start : stretch; Boton { min-width: max(self.preferred-width, 180px); height: 42px; texto: c.texto; fuerte: c.tipo == "boton"; peligro: c.tipo == "peligro"; pulsado => { Datos.pulsar(c.id); } } }
+                        if root.ajustes && (c.tipo == "boton" || c.tipo == "flojo" || c.tipo == "peligro") && !(c.id == "salir" && root.grande) && c.id != Datos.guarda: HorizontalLayout { alignment: root.grande ? start : stretch; Boton { min-width: max(self.preferred-width, 180px); height: 42px; texto: c.texto; fuerte: c.tipo == "boton"; peligro: c.tipo == "peligro"; pulsado => { Datos.pulsar(c.id); } } }
                         if !root.ajustes && (c.tipo == "boton" || c.tipo == "flojo" || c.tipo == "peligro"): Boton { texto: c.texto; fuerte: c.tipo == "boton"; peligro: c.tipo == "peligro"; pulsado => { Datos.pulsar(c.id); } }
+                    }
+                }
+            }
+            if Datos.cambiado: VerticalLayout {
+                padding: root.grande ? 16px : 10px;
+                padding-top: 8px;
+                Rectangle {
+                    border-radius: T.chico;
+                    background: Datos.insiste ? T.rojo.transparentize(70%) : T.pasar;
+                    border-width: 1px;
+                    border-color: Datos.insiste ? T.rojo : T.linea;
+                    animate background, border-color { duration: 150ms; }
+                    HorizontalLayout {
+                        padding: 8px;
+                        padding-left: 14px;
+                        spacing: 8px;
+                        Text { text: Datos.insiste ? "Guarda o descarta antes de seguir" : "Tienes cambios sin guardar"; color: T.texto; font-size: 14px; font-weight: 600; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; min-width: 0px; }
+                        Boton { texto: "Descartar"; fuerte: false; pulsado => { Datos.pulsar("descartar"); } }
+                        Boton { texto: root.grande ? Datos.guarda-texto : "Guardar"; pulsado => { Datos.pulsar(Datos.guarda); } }
                     }
                 }
             }

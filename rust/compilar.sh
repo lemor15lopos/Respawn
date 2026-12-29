@@ -9,4 +9,6 @@ export CXXSTDLIB_x86_64_pc_windows_gnullvm="static=c++" CXXSTDLIB_aarch64_linux_
 export CARGO_TARGET_X86_64_PC_WINDOWS_GNULLVM_RUSTFLAGS="-L native=$(cygpath -m "$LL")/x86_64-w64-mingw32/lib $SIN"
 export CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS="-C link-arg=-lc++abi $SIN"
 export CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS="-C link-arg=-zstack-size=4194304 $SIN"
-cd "$(dirname "$0")" && cargo "$@"
+cd "$(dirname "$0")" || exit 1
+[ -n "$GITHUB_ACTIONS" ] && exec cargo "$@"
+exec python suave.py cargo "$@"

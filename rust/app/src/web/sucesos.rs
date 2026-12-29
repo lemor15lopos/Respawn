@@ -270,7 +270,7 @@ fn clic(bus: &Bus, e: &MouseEvent) {
         let (x, y) = (e.client_x() as f64, e.client_y() as f64);
         let fuera = e.detail() > 0 && (x < r.left() || x > r.right() || y < r.top() || y > r.bottom());
         match d.id().as_str() {
-            "dlg" if fuera => Datos.set_dialogo(false),
+            "dlg" if fuera => Datos.invoke_fuera(),
             "visor" if fuera => Datos.set_grande("".into()),
             _ => {}
         }
@@ -301,7 +301,10 @@ fn hacer(bus: &Bus, a: &str, x: &Element, parte: f64) {
         Menu.set_abierto(false);
     }
     match tipo {
-        "p" => Datos.invoke_pulsar(r.into()),
+        "p" => {
+            limpiar_busca();
+            Datos.invoke_pulsar(r.into())
+        }
         "f" => {
             let entra = estrecho() && ["canal", "persona", "grupo"].contains(&p.as_str()) && l().abierta.get();
             Datos.invoke_fila(p, q);
@@ -546,11 +549,18 @@ fn entra(e: Event) {
             l().sitio_n.set(0);
             l().sitio.set(v.into());
         }
+        "ajuste" => l().ajuste.set(v.into()),
         "acercar" => recorte::acercar(v.parse::<f64>().unwrap_or(100.0) / 100.0),
         _ => {}
     }
 }
 
+fn limpiar_busca() {
+    l().ajuste.set(Default::default());
+    if let Some(e) = uno("#busca-ajuste") {
+        e.unchecked_into::<HtmlInputElement>().set_value("");
+    }
+}
 /// Los atajos valen igual se esté escribiendo o no.
 fn atajo(e: &KeyboardEvent) -> bool {
     let (k, c, s, a) = (e.key().to_lowercase(), e.ctrl_key() || e.meta_key(), e.shift_key(), e.alt_key());
@@ -600,6 +610,11 @@ fn tecla(bus: &Bus, e: &KeyboardEvent) {
         ("sitio", "ArrowDown") => Some(l().sitio_n.set((l().sitio_n.get() + 1).min(Datos.invoke_sitios(l().sitio.get()).row_count() as i32 - 1).max(0))),
         ("sitio", "ArrowUp") => Some(l().sitio_n.set((l().sitio_n.get() - 1).max(0))),
         ("sitio", "Enter") => Some(if let Some(f) = Datos.invoke_sitios(l().sitio.get()).row_data(l().sitio_n.get() as usize) { Datos.invoke_pulsar(f.id) }),
+        ("campo", "Enter") if t.tag_name() == "INPUT" => Some(Datos.invoke_campo_intro(i[6..].parse().unwrap_or(0))),
+        ("ajuste", "Enter") => Some(if let Some(f) = Datos.invoke_ajustes_que(l().ajuste.get()).row_data(0) {
+            limpiar_busca();
+            Datos.invoke_pulsar(f.id)
+        }),
         ("hallar", "Enter") => Some(Datos.invoke_pulsar("hallar".into())),
         ("hallar", "Escape") => Some(Datos.set_panel("".into())),
         ("emoji", "Enter") => Some(if let Some(b) = uno("#emojis .reja button") { a_html(b).click() }),

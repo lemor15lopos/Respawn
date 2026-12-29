@@ -1,0 +1,71 @@
+name: Compilar
+on:
+  push:
+    branches: ['mejoras/**']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+defaults:
+  run:
+    shell: bash
+env:
+  LLVM: llvm-mingw-20261215-ucrt-x86_64
+jobs:
+  compilar:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        parte: [windows, web]
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v7
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/AppData/Local/respawn-target
+            ~/AppData/Local/respawn-web
+          key: ${{ matrix.parte }}-${{ hashFiles('rust/Cargo.lock') }}-${{ github.sha }}
+          restore-keys: ${{ matrix.parte }}-${{ hashFiles('rust/Cargo.lock') }}-
+      - name: Herramientas
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          rustup toolchain install stable-x86_64-pc-windows-gnullvm --profile minimal --target wasm32-unknown-unknown --no-self-update
+          mkdir -p "$LOCALAPPDATA/llvm-mingw" "$LOCALAPPDATA/worker-build"
+          gh release download 20261215 -R mstorsjo/llvm-mingw -p "$LLVM.zip"
+          unzip -q "$LLVM.zip" -d "$LOCALAPPDATA/llvm-mingw"
+      - name: Programa y pruebas unitarias
+        if: matrix.parte == 'windows'
+        working-directory: rust
+        run: |
+          bash compilar.sh test --locked -p respawn --features prueba
+          bash compilar.sh build --locked --release -p respawn
+          cp "$LOCALAPPDATA/respawn-target/release/respawn.exe" ../Respawn.exe
+      - name: Web
+        if: matrix.parte == 'web'
+        working-directory: rust
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          H="$(cygpath -u "$LOCALAPPDATA")/worker-build"
+          B="$H/wasm-bindgen-x86_64-pc-windows-msvc-0.2.131"; O="$H/wasm-opt-x86_64-windows-134.a"
+          mkdir -p "$B" "$O"
+          gh release download 0.2.131 -R wasm-bindgen/wasm-bindgen -p 'wasm-bindgen-0.2.131-x86_64-pc-windows-msvc.tar.gz' -O b.tgz
+          gh release download version_134.a -R WebAssembly/binaryen -p 'binaryen-version_134.a-x86_64-windows.tar.gz' -O o.tgz
+          tar -xzf b.tgz -C "$B" --strip-components=1
+          tar -xzf o.tgz -C "$O" --strip-components=1
+          HILOS=4 bash web/crear_web.sh 23 ../salida-web
+      - uses: actions/upload-artifact@v7
+        with:
+          name: respawn-${{ matrix.parte }}
+          path: |
+            Respawn.exe
+            salida-web/
+          if-no-files-found: error
+          retention-days: 7

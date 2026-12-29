@@ -1,5 +1,5 @@
 //! Lo que sale con el clic derecho (o al dejar el dedo puesto).
-use crate::{datos::*, emojis, estado::{color, App, ESTADOS}, Cosa, Menu};
+use crate::{datos::*, emojis, estado::{color, App, ESTADOS}, Cosa, Fila, Menu};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 struct Carta {
@@ -258,5 +258,94 @@ impl App {
         c.pon("guia:0", "Cómo usar Respawn", "estrella");
         c.pon("abrir:atajos", "Atajos de teclado", "teclado");
         c.pon(format!("copiar-usuario:{}", self.yo.id), "Copiar mi usuario", "copiar");
+    }
+}
+
+/// Una línea del registro, contada como la diría una persona, y su dibujo.
+pub fn suceso(a: &str, t: &str) -> (String, &'static str) {
+    let (verbo, cosa) = a.split_once(' ').unwrap_or((a, ""));
+    match (verbo, cosa) {
+        ("crear", x) => (format!("ha creado el {x} «{t}»"), "mas"),
+        ("editar", x) => (format!("ha cambiado el {x} «{t}»"), "editar"),
+        ("borrar", "avisos") => (format!("ha borrado los avisos de @{t}"), "borrar"),
+        ("borrar", x) if x.ends_with(" mensajes") => (format!("ha borrado {x} en «{t}»"), "borrar"),
+        ("borrar", x) => (format!("ha borrado el {x} «{t}»"), "borrar"),
+        ("expulsar", _) => (format!("ha expulsado a @{t}"), "salir"),
+        ("banear", _) => (format!("ha baneado a @{t}"), "prohibido"),
+        ("silenciar", x) => (format!("ha silenciado {x} a @{t}"), "silencio"),
+        ("quitar", "silencio") => (format!("ha quitado el silencio a @{t}"), "campana"),
+        ("quitar", "ban") => (format!("ha quitado el ban a @{t}"), "si"),
+        ("pasar", "servidor") => (format!("ha cedido el servidor a @{t}"), "estrella"),
+        _ => (format!("{a} {t}"), "registro"),
+    }
+}
+
+/// Dónde está cada ajuste, para poder buscarlo: lo que se lee, otras formas de llamarlo y su apartado.
+const SITIO_DE: [(&str, &str, &str); 33] = [
+    ("Cambiar foto", "avatar imagen perfil", "Mi perfil"), ("Cambiar portada", "banner cabecera", "Mi perfil"), ("Nombre visible", "apodo mote", "Mi perfil"), ("Sobre ti", "biografia descripcion", "Mi perfil"), ("Estado", "en linea ausente ocupado invisible", "Mi perfil"), ("Marco de la foto", "borde neon fuego arcoiris", "Mi perfil"), ("Color de tu nombre", "tono", "Mi perfil"),
+    ("Tu usuario", "copiar arroba", "Cuenta"), ("Cambiar la contraseña", "clave seguridad", "Cuenta"), ("Sesiones abiertas", "aparatos dispositivos cerrar movil", "Cuenta"), ("Cómo usar Respawn", "guia tutorial ayuda", "Cuenta"), ("Eliminar mi cuenta", "borrar", "Cuenta"),
+    ("Quién puede mandarte solicitudes", "amistad amigos", "Privacidad"), ("Que te metan en grupos", "amigos", "Privacidad"), ("Bloqueados", "desbloquear bloquear", "Privacidad"),
+    ("Imagen de fondo", "foto", "Apariencia"), ("Temas", "claro oscuro neon", "Apariencia"), ("Tus colores", "principal botones barras", "Apariencia"), ("Letra", "fuente tipografia", "Apariencia"), ("Tamaño de los mensajes", "texto grande pequeno", "Apariencia"), ("Redondez", "esquinas bordes", "Apariencia"),
+    ("Micrófono", "entrada dispositivo", "Voz y micrófono"), ("Auriculares o altavoces", "cascos salida dispositivo", "Voz y micrófono"), ("Quitar el ruido", "aislamiento fondo teclado ventilador", "Voz y micrófono"), ("Cuándo se te oye", "pulsar para hablar tecla", "Voz y micrófono"), ("Volumen mínimo", "sensibilidad umbral", "Voz y micrófono"), ("Probar el micrófono", "grabar escuchar", "Voz y micrófono"),
+    ("Estilo de los sonidos", "cristal tono", "Sonidos y avisos"), ("Volumen de los sonidos", "bajo alto", "Sonidos y avisos"), ("Sonar al recibir mensajes", "silenciar notificacion", "Sonidos y avisos"), ("Sonido de las menciones", "arroba", "Sonidos y avisos"), ("Enseñar lo que dice el mensaje", "notificaciones aviso privacidad", "Sonidos y avisos"), ("Abrir Respawn al encender", "arrancar inicio windows", "Sonidos y avisos"),
+];
+pub fn buscar_ajuste(q: &str) -> Vec<Fila> {
+    let q = emojis::llano(q.trim());
+    if q.is_empty() {
+        return vec![];
+    }
+    SITIO_DE.iter().filter(|x| q.split_whitespace().all(|p| emojis::llano(&format!("{} {} {}", x.0, x.1, x.2)).contains(p))).take(9).map(|x| Fila { id: format!("ajustes:{}", x.2).into(), texto: x.0.into(), detalle: x.2.into(), ..Default::default() }).collect()
+}
+
+impl App {
+    /// Qué se va a hacer, qué pasa después y el botón que lo hace.
+    pub fn confirmacion(&self, x: &str) -> (String, String, &'static str) {
+        let p: Vec<&str> = x.split(':').collect();
+        let ultimo = p.last().copied().unwrap_or("");
+        let alguien = || self.nombre(ultimo);
+        let servidor = || self.detalle.as_ref().map_or(String::new(), |d| d.s.name.clone());
+        let canal = |i: &str| self.canales.get(i).map_or("el canal".to_string(), |c| format!("«{}»", c.nombre()));
+        let (t, n, b): (String, String, &'static str) = match p[0] {
+            "expulsar" => (format!("Expulsar a {}", alguien()), "Saldrá del servidor, pero podrá volver con una invitación.".into(), "Expulsar"),
+            "banear" => (format!("Banear a {}", alguien()), "Saldrá del servidor y no podrá volver hasta que le quites el ban.".into(), "Banear"),
+            "bloquear" => (format!("Bloquear a {}", alguien()), "No podrá escribirte ni llamarte. Puedes desbloquearle en Ajustes, en Privacidad.".into(), "Bloquear"),
+            "quitar" => {
+                let quien = self.amistades.iter().find(|a| a.id.to_string() == ultimo).map_or("esta persona".into(), |a| self.nombre(a.otro(&self.yo.id)));
+                (format!("Quitar a {quien} de tus amigos"), "Los mensajes que tenéis no se borran.".into(), "Quitar de amigos")
+            }
+            "borrar" => {
+                let m = self.mensajes.iter().find(|m| m.id.to_string() == ultimo).map(|m| m.content.chars().take(140).collect::<String>()).unwrap_or_default();
+                ("Borrar el mensaje".into(), if m.trim().is_empty() { "Se borra para todos y no se puede recuperar.".into() } else { format!("«{}»\n\nSe borra para todos y no se puede recuperar.", m.trim()) }, "Borrar")
+            }
+            "canal-borrar" => (format!("Borrar {}", canal(ultimo)), "Se borran también todos sus mensajes y archivos. No se puede recuperar.".into(), "Borrar canal"),
+            "categoria-borrar" => ("Borrar la categoría".into(), "Sus canales no se borran: se quedan sueltos arriba.".into(), "Borrar categoría"),
+            "rol-borrar" => ("Borrar el rango".into(), "Quien lo tenga perderá su color y sus permisos.".into(), "Borrar rango"),
+            "bot-borrar" => (format!("Borrar a {}", alguien()), "Su token dejará de valer. No se puede recuperar.".into(), "Borrar bot"),
+            "grupo-dar" => (format!("Dejar el grupo a cargo de {}", alguien()), "Será quien pueda sacar a gente del grupo. Tú seguirás dentro.".into(), "Dejar a su cargo"),
+            "grupo-sacar" => (format!("Sacar a {} del grupo", alguien()), "Dejará de ver los mensajes nuevos.".into(), "Sacar del grupo"),
+            "grupo-salir" => (format!("Salir de {}", p.get(1).and_then(|g| self.canales.get(*g)).map_or("el grupo".into(), |g| self.titulo(g))), "Para volver, alguien del grupo tendrá que meterte.".into(), "Salir del grupo"),
+            "servidor-borrar" => (format!("Borrar {}", servidor()), "Se borran para todos sus canales, mensajes y archivos. No se puede recuperar.".into(), "Borrar servidor"),
+            "servidor-salir" => (format!("Salir de {}", servidor()), "Para volver necesitarás una invitación.".into(), "Salir del servidor"),
+            "servidor-dar" => (format!("Ceder {} a {}", servidor(), alguien()), "Pasará a ser su dueño y podrá hasta borrarlo. Tú seguirás dentro, pero no podrás recuperarlo si no te lo devuelve.".into(), "Ceder el servidor"),
+            "enlace-anular" => ("Anular el enlace permanente".into(), "Quien lo tenga ya no podrá entrar con él. La gente que ya está dentro sigue.".into(), "Anular el enlace"),
+            "tema-original" => ("Volver al tema original".into(), "Se pierden los colores, la letra y el fondo que has puesto.".into(), "Volver al original"),
+            _ => ("¿Seguro?".into(), "Esto no se puede deshacer.".into(), "Sí, continuar"),
+        };
+        (t, n, b)
+    }
+}
+
+#[cfg(test)]
+mod pruebas {
+    use super::*;
+    #[test]
+    fn registro_y_buscador() {
+        assert_eq!(suceso("crear canal", "general").0, "ha creado el canal «general»");
+        assert_eq!(suceso("borrar 12 mensajes", "general").0, "ha borrado 12 mensajes en «general»");
+        assert_eq!(suceso("silenciar 10 min", "bru").0, "ha silenciado 10 min a @bru");
+        assert_eq!(suceso("bot: avisado", "bru").0, "bot: avisado bru");
+        assert_eq!(buscar_ajuste("microfono ruido").len(), 1);
+        assert_eq!(buscar_ajuste("CONTRASEÑA")[0].id, "ajustes:Cuenta");
+        assert!(buscar_ajuste(" ").is_empty() && buscar_ajuste("zzz").is_empty());
     }
 }

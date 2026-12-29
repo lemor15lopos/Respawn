@@ -206,6 +206,8 @@ pub fn orden(v: &Ventana, l: &str) -> Option<String> {
         "oir" => d.invoke_mensaje("archivo".into(), d.get_mensajes().iter().find(|m| m.archivo.contains(x))?.id),
         "cerrar" => d.set_dialogo(false),
         "pulsar" => d.invoke_pulsar(x.into()),
+        "fuera" => d.invoke_fuera(),
+        "acepta" => d.invoke_campo_intro(d.get_campos().iter().position(|c| c.id == x)? as i32),
         "fila" => {
             let f = d.get_lista().iter().find(|f| f.texto == x)?;
             d.invoke_fila(f.tipo, f.id);
@@ -259,7 +261,7 @@ pub fn orden(v: &Ventana, l: &str) -> Option<String> {
             {
                 todo["extra"]["completa"] = v.window().is_fullscreen().into();
             }
-            for (k, x) in [("sonidoPantalla", d.get_grande_volumen().into()), ("fuentes", serde_json::json!(d.get_fuentes().iter().map(|f| f.nombre.to_string()).collect::<Vec<_>>()))] {
+            for (k, x) in [("sonidoPantalla", d.get_grande_volumen().into()), ("cambiado", d.get_cambiado().into()), ("insiste", d.get_insiste().into()), ("fuentes", serde_json::json!(d.get_fuentes().iter().map(|f| f.nombre.to_string()).collect::<Vec<_>>()))] {
                 todo["extra"][k] = x;
             }
             for (k, x) in [("menu", serde_json::json!(menu)), ("panel", d.get_panel().as_str().into()), ("hallados", serde_json::json!(hallados)), ("previas", serde_json::json!(previas)), ("cargando", d.get_cargando_chat().into()), ("pendientes", d.get_mensajes().iter().filter(|m| m.pendiente).count().into())] {

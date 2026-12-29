@@ -187,6 +187,7 @@ fn marcado(v: &Valores, k: &str) -> bool {
 const ATAJOS: [(&str, &str); 21] = [("Moverte", ""), ("Ir a cualquier chat", "Ctrl + K"), ("Canal anterior o siguiente", "Alt + ↑ ↓"), ("Canal sin leer anterior o siguiente", "Alt + Mayús + ↑ ↓"), ("Servidor anterior o siguiente", "Ctrl + Alt + ↑ ↓"), ("Buscar", "Ctrl + F"), ("Marcar como leído y bajar del todo", "Esc"),
     ("Escribir", ""), ("Editar tu último mensaje", "↑"), ("Línea nueva", "Mayús + Intro"), ("Mencionar a alguien", "@"), ("Buscar un emoji", ":"), ("Usar un comando", "/"), ("Pegar una imagen o un archivo", "Ctrl + V"),
     ("Hablar", ""), ("Silenciar el micrófono", "Ctrl + Mayús + M"), ("Ensordecerte", "Ctrl + Mayús + D"), ("Respawn", ""), ("Pantalla completa", "F11"), ("Tus ajustes", "Ctrl + ,"), ("Esta lista", "Ctrl + /")];
+const HORAS: [(i32, &str); 4] = [(0, "No borrar ninguno"), (1, "Los de la última hora"), (24, "Los de las últimas 24 horas"), (168, "Los de los últimos 7 días")];
 const MARCOS: [(&str, &str); 4] = [("ninguno", "Sin marco"), ("neon", "Neón"), ("fuego", "Fuego"), ("arcoiris", "Arcoíris")];
 pub struct C(pub String, pub String, pub String, pub String, pub bool, pub Vec<String>, pub i32);
 fn c(tipo: &str, id: impl Into<String>, texto: impl Into<String>) -> C {
@@ -217,6 +218,8 @@ fn fila(id: impl Into<String>, t: impl Into<String>, detalle: &str, o: &[&str]) 
 fn par(l: &[(&str, &str)]) -> C {
     C("par".into(), "".into(), "".into(), "flojo".into(), false, l.iter().flat_map(|x| [x.0.to_string(), x.1.to_string()]).collect(), 0)
 }
+/// Los botones que se quedan a la vista, abajo, en cuanto se cambia algo.
+const GUARDAN: [&str; 10] = ["yo-guardar", "servidor-guardar", "bot-guardar", "bot-cambiar", "privacidad-guardar", "voz-guardar", "avisos-guardar", "rol-guardar", "canal-guardar", "categoria-guardar"];
 const MIOS: [&str; 6] = ["Mi perfil", "Cuenta", "Privacidad", "Apariencia", "Voz y micrófono", "Sonidos y avisos"];
 const QUIEN: [(&str, &str); 3] = [("todos", "Cualquiera"), ("conocidos", "Solo quien tenga un amigo o un servidor en común"), ("nadie", "Nadie")];
 const SUELTOS: [(&str, &str); 4] = [("mencion", "Cuando te mencionan"), ("entra", "Cuando alguien entra en la llamada"), ("sale", "Cuando alguien sale de la llamada"), ("silenciar", "Al silenciarte o ensordecerte")];
@@ -230,6 +233,13 @@ const GUIA: [Paso; 6] = [
     ("Voz, cámara y pantalla", &[("Hablar", "Entra en un canal de voz o llama desde un chat. Abajo a la izquierda te silencias y cuelgas."), ("Compartir la pantalla", "En la llamada, pulsa el monitor. Para ver la de otro a pantalla completa, pulsa encima; con Esc sales."), ("Que se te oiga bien", "En los ajustes de voz eliges el micrófono y quitas el ruido de casa.")], ("abrir:voz", "Probar mi micrófono")),
     ("Escribir más rápido", &[("Atajos", "Ctrl + K abre cualquier chat. Escribe @ para mencionar, : para un emoji y / para usar un comando."), ("Mensajes", "Pasa el ratón por encima de uno para responder o reaccionar. Con la flecha hacia arriba corriges el último que mandaste.")], ("abrir:atajos", "Ver todos los atajos")),
 ];
+fn ejemplo(mut x: C, t: &str) -> C {
+    x.5 = vec![t.into()];
+    x
+}
+fn vacio(icono: &str, t: &str) -> C {
+    C("vacio".into(), "".into(), t.into(), "".into(), false, vec![icono.into()], 0)
+}
 fn secreto(id: &str, t: &str) -> C {
     C("secreto".into(), id.into(), t.into(), String::new(), false, vec![], 0)
 }
@@ -900,6 +910,11 @@ impl App {
                 })
                 .collect();
             bus.empezar_formulario(&campos);
+            let guarda = campos.iter().find(|c| !pestanas.is_empty() && c.tipo == "boton" && GUARDAN.contains(&c.id.split(':').next().unwrap_or("")));
+            d.set_guarda(guarda.map(|c| c.id.clone()).unwrap_or_default());
+            d.set_guarda_texto(guarda.map(|c| c.texto.clone()).unwrap_or_default());
+            d.set_cambiado(false);
+            d.set_insiste(false);
             d.set_lateral(t == "Personalizar");
             d.set_dialogo_titulo(t.into());
             d.set_pestanas(ModelRc::new(VecModel::from(pestanas.into_iter().map(Into::into).collect::<Vec<slint::SharedString>>())));
@@ -931,6 +946,11 @@ impl App {
             }
             "Voz y micrófono" => return self.ajustes_voz().await,
             "Sonidos y avisos" => self.ajustes_avisos(),
+            // El nombre o el dueño pueden haber cambiado desde otro aparato.
+            "General" => {
+                self.recargar().await?;
+                self.ajustes(s);
+            }
             _ => {
                 if !self.ajustes_de_red(s).await? {
                     self.ajustes(s);
@@ -990,12 +1010,16 @@ impl App {
         let dentro = grupo.map_or(vec![], |g| self.del_grupo(g));
         let mut a: Vec<(String, &str)> = self.amistades.iter().filter(|a| a.accepted).map(|a| a.otro(&self.yo.id)).filter(|u| !dentro.contains(u)).map(|u| (self.nombre(u), u)).collect();
         a.sort_by_key(|x| x.0.to_lowercase());
-        let mut l = if grupo.is_none() { vec![texto("titulo", "Nombre del grupo (puedes dejarlo vacío)", "")] } else { vec![] };
+        let mut l = if grupo.is_none() { vec![ejemplo(texto("titulo", "Nombre del grupo", ""), "Puedes dejarlo vacío")] } else { vec![] };
         if a.is_empty() {
             l.extend([c("nota", "", if grupo.is_none() { "Primero añade a algún amigo." } else { "Todos tus amigos están ya en el grupo." }), c("boton", "abrir:amigo", "Añadir amigo")]);
         } else {
             l.push(c("nota", "", format!("Elige a quién meter. Caben {} más.", 10 - dentro.len().max(1).min(10))));
-            l.extend(a.into_iter().map(|(n, u)| casilla(format!("g:{u}"), n, false)));
+            l.extend(a.into_iter().map(|(n, u)| {
+                let mut x = casilla(format!("g:{u}"), n, false);
+                x.5 = self.persona_fila(String::new(), u, "").5;
+                x
+            }));
             l.push(c("boton", grupo.map_or("grupo-crear".into(), |g| format!("grupo-anadir:{g}")), if grupo.is_none() { "Crear grupo" } else { "Añadir al grupo" }));
         }
         self.dialogo(if grupo.is_none() { "Grupo nuevo" } else { "Añadir gente" }, vec![], 0, l);
@@ -1081,6 +1105,9 @@ impl App {
             "Rangos" => {
                 l.push(c("boton", "rol-nuevo", "Crear rango"));
                 l.push(c("nota", "", "El de arriba manda más. Solo puedes tocar los que están por debajo del tuyo."));
+                if d.roles.is_empty() {
+                    l.push(vacio("escudo", "Aún no hay rangos. Crea uno para dar color a los nombres y repartir permisos."));
+                }
                 l.extend(d.roles.iter().map(|r| {
                     let n = d.de.iter().filter(|x| x.role_id == r.id).count();
                     let suyo = r.position < d.rango(&d.yo);
@@ -1089,7 +1116,7 @@ impl App {
             }
             "Miembros" => {
                 l.push(c("nota", "", format!("{} personas. Pulsa en una para ver su ficha, darle rangos o moderarla.", d.miembros.len())));
-                l.extend(d.miembros.iter().map(|m| self.persona_fila(format!("miembro:{}", m.user_id), &m.user_id, &d.roles_de(&m.user_id).map(|r| r.name.clone()).collect::<Vec<_>>().join(", "))));
+                l.extend(d.miembros.iter().map(|m| self.persona_fila(format!("miembro:{}", m.user_id), &m.user_id, &(m.user_id == d.s.owner).then(|| "👑 Lleva el servidor".to_string()).into_iter().chain((m.user_id == d.yo).then(|| "Tú".to_string())).chain(d.roles_de(&m.user_id).map(|r| r.name.clone())).collect::<Vec<_>>().join(" · "))));
             }
             _ => {
                 l.push(C("cara".into(), if d.puede("server") { "servidor" } else { "" }.into(), siglas(&d.s.name), d.s.icon_path.clone().unwrap_or_default(), false, vec![String::new(), "#7c5cff".into(), "#eef0ff".into(), String::new()], 0));
@@ -1107,9 +1134,12 @@ impl App {
                 l.push(c("titulo", "", "Invitaciones"));
                 l.push(fila("abrir:invitar", "Invitar a gente", "Crea un enlace y pásaselo a quien quieras", &["invitar"]));
                 if d.puede("server") {
-                    l.push(fila("enlace-anular", "Anular el enlace permanente", "El que ya hayas compartido dejará de valer", &["candado"]));
+                    l.push(fila("confirmar:enlace-anular", "Anular el enlace permanente", "El que ya hayas compartido dejará de valer", &["candado"]));
                 }
                 l.push(c("titulo", "", "Zona peligrosa"));
+                if d.s.owner == d.yo {
+                    l.push(fila("ajustes:Miembros", "Ceder el servidor", "Elige a la persona y pulsa «Cederle el servidor» en su ficha", &["estrella"]));
+                }
                 l.push(if d.s.owner == d.yo { c("peligro", "confirmar:servidor-borrar", "Borrar servidor") } else { c("peligro", "confirmar:servidor-salir", "Salir del servidor") });
             }
         }
@@ -1152,6 +1182,9 @@ impl App {
                 let ids: Vec<String> = b.iter().filter_map(|x| x["id"].as_str().map(Into::into)).collect();
                 self.traer_perfiles(ids.clone()).await?;
                 l.push(c("nota", "", "Crea tus propios bots: con órdenes, con IA y con la personalidad que quieras, o prográmalos tú con su token."));
+                if ids.is_empty() {
+                    l.push(vacio("bot", "Todavía no tienes ninguno."));
+                }
                 l.extend(ids.iter().map(|b| self.persona_fila(format!("bot:{b}"), b, "Bot")));
                 l.push(c("titulo", "", "Crear un bot"));
                 l.push(texto("usuario", "Su nombre de usuario", ""));
@@ -1163,20 +1196,20 @@ impl App {
                 self.traer_perfiles(ids).await?;
                 for x in &r {
                     let quien = x["actor"].as_str().map_or("RespawnIA".into(), |a| self.nombre(a));
-                    let t = format!("{quien}: {} {}", x["action"].as_str().unwrap_or(""), x["target"].as_str().unwrap_or(""));
-                    l.push(fila("", t, &fecha(x["at"].as_str().unwrap_or("")).format("%d/%m %H:%M").to_string(), &["registro"]));
+                    let (t, icono) = crate::menus::suceso(x["action"].as_str().unwrap_or(""), x["target"].as_str().unwrap_or(""));
+                    l.push(fila("", format!("{quien} {t}"), &fecha(x["at"].as_str().unwrap_or("")).format("%d/%m/%Y a las %H:%M").to_string(), &[icono]));
                 }
                 if r.is_empty() {
-                    l.push(c("nota", "", "Todavía no hay nada."));
+                    l.push(vacio("registro", "Todavía no hay nada. Aquí saldrá quién crea canales, expulsa o banea."));
                 }
             }
             "Baneados" if d.puede("ban") => {
                 let b: Vec<Value> = self.api.leer("bans", &[("server_id", &f)]).await?;
                 let ids: Vec<String> = b.iter().filter_map(|x| x["user_id"].as_str().map(Into::into)).collect();
                 self.traer_perfiles(ids.clone()).await?;
-                l.extend(ids.iter().map(|u| self.persona_fila(format!("desbanear:{u}"), u, "Pulsa para quitarle el ban")));
+                l.extend(b.iter().filter_map(|x| Some((x["user_id"].as_str()?, x["reason"].as_str().unwrap_or("")))).map(|(u, r)| self.persona_fila(format!("desbanear:{u}"), u, &if r.is_empty() { "Pulsa para quitarle el ban".into() } else { format!("Motivo: {r} · Pulsa para quitárselo") })));
                 if ids.is_empty() {
-                    l.push(c("nota", "", "Nadie está baneado."));
+                    l.push(vacio("si", "Nadie está baneado."));
                 }
             }
             _ => return Ok(false),
@@ -1236,7 +1269,7 @@ impl App {
         if !quitar.is_empty() {
             l.push(par(&quitar));
         }
-        l.extend([texto("mote", "Nombre visible", &y.display_name), area("bio", "Sobre ti", &y.bio), lista("estado", "Estado", &ESTADOS, &y.status.as_str()), c("titulo", "", "Estilo"), lista("marco", "Marco de la foto", &MARCOS, &y.frame.as_str()),
+        l.extend([ejemplo(texto("mote", "Nombre visible", &y.display_name), &y.username), area("bio", "Sobre ti", &y.bio), lista("estado", "Estado", &ESTADOS, &y.status.as_str()), c("titulo", "", "Estilo"), lista("marco", "Marco de la foto", &MARCOS, &y.frame.as_str()),
             tinte("color", "Color de tu nombre", &y.color), tinte("portada", "Color de la portada", &y.banner_color)]);
         if cfg!(windows) {
             l.extend([c("titulo", "", "Actividad"), con(casilla("jugar", "Enseñar a qué estoy jugando", self.guardado.jugar == Some(true)), "Lo ven tus amigos y la gente de tus servidores. Solo se mira el nombre del juego que tengas delante.")]);
@@ -1381,6 +1414,9 @@ impl App {
                 l.extend(suyos.iter().map(|r| casilla(format!("r:{}", r.id), &r.name, d.roles_de(u).any(|x| x.id == r.id))));
                 l.push(c("boton", format!("rangos:{u}"), "Guardar rangos"));
             }
+            if otro && d.s.owner == d.yo && !p.is_bot {
+                l.extend([c("titulo", "", "Tu servidor"), c("flojo", format!("confirmar:servidor-dar:{u}"), "Cederle el servidor")]);
+            }
             let (calla, echa, veta) = (debajo && d.puede("mute"), debajo && d.puede("kick"), debajo && d.puede("ban"));
             if calla || echa || veta {
                 l.push(c("titulo", "", "Moderar"));
@@ -1421,6 +1457,7 @@ impl App {
         let del = format!("eq.{sid}");
         let nada = |_: Vec<Value>| ();
         match orden {
+            "nada" => return Ok(self.cerrar_dialogo()),
             "ajustes" => {
                 return self.abrir_seccion(x).await;
             }
@@ -1432,7 +1469,13 @@ impl App {
             }
             "confirmar" => {
                 let s = *self.seccion.lock().unwrap();
-                self.dialogo("¿Seguro?", vec![], 0, vec![c("nota", "", "Esto no se puede deshacer."), c("peligro", x, "Sí, continuar")]);
+                let (titulo, nota, boton) = self.confirmacion(x);
+                let mut l = vec![c("nota", "", nota)];
+                if x.starts_with("banear:") {
+                    l.extend([ejemplo(texto("motivo", "Motivo (se ve en el registro)", ""), "Spam, insultos…"), lista("horas", "Borrar sus mensajes", &HORAS, &0)]);
+                }
+                l.extend([c("peligro", x, boton), c("flojo", if s.is_empty() { "nada".into() } else { format!("ajustes:{s}") }, "Cancelar")]);
+                self.dialogo(&titulo, vec![], 0, l);
                 *self.seccion.lock().unwrap() = s;
                 return Ok(());
             }
@@ -1482,14 +1525,14 @@ impl App {
                             });
                         }
                     }
-                    "frase" => self.dialogo("Tu estado", vec![], 0, vec![texto("frase", "Qué estás haciendo", &self.guardado.frase), c("nota", "", "Se ve debajo de tu nombre mientras estás conectado."), c("boton", "frase-guardar", "Guardar"), c("flojo", "frase-quitar", "Quitarlo")]),
+                    "frase" => self.dialogo("Tu estado", vec![], 0, vec![ejemplo(texto("frase", "Qué estás haciendo", &self.guardado.frase), "Echando unas partidas"), c("nota", "", "Se ve debajo de tu nombre mientras estás conectado."), c("boton", "frase-guardar", "Guardar"), c("flojo", "frase-quitar", "Quitarlo")]),
                     "atajos" => self.dialogo("Atajos de teclado", vec![], 0, ATAJOS.iter().map(|x| if x.1.is_empty() { c("titulo", "", x.0) } else { fila("", x.0, x.1, &["teclado"]) }).collect()),
-                    "servidores" => self.dialogo("Servidores", vec![], 0, vec![texto("nombre", "Nombre del servidor nuevo", ""), c("boton", "servidor-crear", "Crear servidor"),
-                        texto("enlace", "O pega un enlace de invitación", ""), c("boton", "unirse", "Unirme")]),
-                    "amigo" => self.dialogo("Añadir amigo", vec![], 0, vec![texto("usuario", "Su nombre de usuario", ""), c("boton", "buscar", "Enviar solicitud")]),
+                    "servidores" => self.dialogo("Servidores", vec![], 0, vec![c("titulo", "", "Crear uno"), ejemplo(texto("nombre", "Nombre", ""), &format!("El sitio de {}", self.yo.nombre())), c("boton", "servidor-crear", "Crear servidor"),
+                        c("titulo", "", "Entrar en uno"), ejemplo(texto("enlace", "Enlace de invitación", ""), "Pégalo aquí"), c("boton", "unirse", "Unirme")]),
+                    "amigo" => self.dialogo("Añadir amigo", vec![], 0, vec![ejemplo(texto("usuario", "Su nombre de usuario", ""), "Sin la @"), c("boton", "buscar", "Enviar solicitud"), c("titulo", "", "O que te añadan a ti"), fila(format!("copiar-usuario:{}", self.yo.id), format!("@{}", self.yo.username), "Púlsalo para copiarlo", &["copiar"])]),
                     "categoria" => self.dialogo("Crear categoría", vec![], 0, vec![texto("nombre", "Nombre", ""), c("boton", "categoria-crear", "Crear")]),
-                    "crear" => self.dialogo("Crear", vec![], 0, vec![c("boton", "abrir:canal", "Canal de texto"), c("boton", "abrir:canal-voz", "Canal de voz"), c("flojo", "abrir:categoria", "Categoría")]),
-                    "canal" | "canal-voz" => self.dialogo("Crear canal", vec![], 0, vec![texto("nombre", "Nombre", ""), lista("tipo", "Tipo de canal", &TIPOS, &if x == "canal-voz" { "voz" } else { "texto" }), casilla("privado", "Privado", false), c("boton", "canal-crear", "Crear")]),
+                    "crear" => self.dialogo("Crear", vec![], 0, vec![fila("abrir:canal", "Canal de texto", "Mensajes, fotos y archivos", &[""]), fila("abrir:canal-voz", "Canal de voz", "Hablar, cámara y pantalla", &["voz"]), fila("abrir:categoria", "Categoría", "Para ordenar los canales", &["plegar"])]),
+                    "canal" | "canal-voz" => self.dialogo("Crear canal", vec![], 0, vec![texto("nombre", "Nombre", ""), lista("tipo", "Tipo de canal", &TIPOS, &if x == "canal-voz" { "voz" } else { "texto" }), con(casilla("privado", "Canal privado", false), "Solo lo ven quienes tú elijas."), c("boton", "canal-crear", "Crear canal")]),
                     "invitar" => self.dialogo("Invitar", vec![], 0, vec![lista("caduca", "Caduca en", &CADUCA, &168), lista("usos", "Usos", &USOS, &0), c("boton", "invitar", "Crear enlace y copiarlo")]),
                     _ => self.mi_perfil(),
                 }
@@ -1824,7 +1867,11 @@ impl App {
                 self.api.rpc("mute_member", json!({"s": sid, "u": u, "minutes": min.parse::<i64>().unwrap_or(0)})).await?;
             }
             "expulsar" => self.api.borrar("members", &[("server_id", &del), ("user_id", &igual)]).await?,
-            "banear" => drop(self.api.rpc("ban_member", json!({"s": sid, "u": x})).await?),
+            "banear" => drop(self.api.rpc("ban_member", json!({"s": sid, "u": x, "reason": valor(v, "motivo"), "hours": elegido(&HORAS, v, "horas")})).await?),
+            "servidor-dar" => {
+                self.api.rpc("transfer_server", json!({"s": sid, "u": x})).await?;
+                self.avisar(format!("Ahora el servidor es de {}", self.nombre(x)));
+            }
             "desbanear" => self.api.borrar("bans", &[("server_id", &del), ("user_id", &igual)]).await?,
             "buscar" | "pedir" => {
                 let u = if orden == "pedir" {
@@ -1899,6 +1946,7 @@ impl App {
                 self.guardado.sonido = Sonido { estilo: elegido(&ESTILOS, v, "estilo").into(), volumen: elegido(&VOLUMEN, v, "fuerza") };
                 self.guardar();
                 self.sonar("mensaje");
+                self.ui(|d| d.set_cambiado(false));
                 return Ok(self.avisar("Guardado"));
             }
             "voz-guardar" | "voz-probar" => {
@@ -1912,6 +1960,7 @@ impl App {
                 self.guardado.usar_voz();
                 self.guardar();
                 if orden == "voz-guardar" {
+                    self.ui(|d| d.set_cambiado(false));
                     return Ok(self.avisar("Micrófono y auriculares guardados"));
                 }
                 if self.probando || self.grabadora.is_some() {

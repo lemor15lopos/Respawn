@@ -10,7 +10,7 @@ use web_sys::{Element, HtmlDialogElement, HtmlElement, HtmlTextAreaElement, Html
 macro_rules! iconos {
     ($($n:literal),* $(,)?) => { const ICONOS: &[(&str, &str)] = &[$(($n, include_str!(concat!("../../ui/iconos/", $n, ".svg")))),*]; };
 }
-iconos!("abajo", "ajustes", "almohadilla", "altavoz", "amigos", "ampliar", "archivo", "arriba", "arroba", "bajar", "borrar", "bot", "buscar", "camara", "campana", "candado", "cara", "cascos-no", "cascos", "cerrar", "chat", "clip", "colgar", "copiar", "derecha", "editar", "enlace", "enviar", "escudo", "estrella", "fijar", "frase", "invitar", "izquierda", "juego", "leido", "mas", "menu", "micro-no", "micro", "mundo", "ojo-no", "ojo", "paleta", "pantalla", "parar", "pausa", "persona", "plegar", "prohibido", "puntos", "rayo", "reaccion", "reducir", "registro", "reloj", "responder", "salir", "senal", "si", "silencio", "teclado", "telefono", "tocar", "ventana", "video", "voz");
+iconos!("abajo", "ajustes", "almohadilla", "altavoz", "amigos", "ampliar", "archivo", "arriba", "arroba", "bajar", "borrar", "bot", "buscar", "camara", "campana", "candado", "cara", "cascos-no", "cascos", "cerrar", "chat", "clip", "colgar", "copiar", "derecha", "desplegar", "editar", "enlace", "enviar", "escudo", "estrella", "fijar", "frase", "invitar", "izquierda", "juego", "leido", "mas", "menu", "micro-no", "micro", "mundo", "ojo-no", "ojo", "paleta", "pantalla", "parar", "pausa", "persona", "plegar", "prohibido", "puntos", "rayo", "reaccion", "reducir", "registro", "reloj", "responder", "salir", "senal", "si", "silencio", "teclado", "telefono", "tocar", "ventana", "video", "voz");
 
 /// Los dibujos se guardan una vez y se usan por su nombre.
 pub fn dibujos() -> String {
@@ -583,6 +583,15 @@ pub fn dialogo_lados() -> Trozos {
     clase("#dlg", "lateral", Datos.get_lateral());
     let mio = p.first().is_some_and(|x| x == "Mi perfil");
     let mut s = vec![t("quien", html! { b.corto { (if mio { "Tus ajustes".into() } else { Datos.get_titulo_lista() }) } })];
+    if mio {
+        s.push(t("busca", html! { input type="search" id="busca-ajuste" placeholder="Buscar un ajuste" aria-label="Buscar un ajuste" data-i="ajuste" autocomplete="off"; }));
+        let q = l().ajuste.get();
+        if !q.trim().is_empty() {
+            let r = lista(Datos.invoke_ajustes_que(q));
+            s.push(t("hallados", html! { @if r.is_empty() { p.nota { "Nada coincide." } } @for f in &r { button.hallado-ajuste type="button" data-a=(format!("p:{}", f.id)) { (ico(seccion(&f.detalle).0)) span { b.corto { (f.texto) } small.corto { (f.detalle) } } } } }));
+            return s;
+        }
+    }
     for (n, x) in p.iter().enumerate() {
         if x == "Bot" || x == "Registro" {
             s.push(t(&format!("raya{x}"), html! { hr; }));
@@ -606,7 +615,11 @@ pub fn dialogo() -> Trozos {
         div { h2 { (if ajustes && !dentro { nombre(&s) } else { &titulo }) } @if ajustes && !dentro { small { (seccion(&s).1) } } }
         (plano("cerrar", "Cerrar", "x:cerrar", ""))
     } })];
-    r.extend(lista(Datos.get_campos()).iter().enumerate().filter(|(_, c)| !(ajustes && c.id == "salir" && !estrecho())).map(|(i, c)| t(&format!("{titulo}{s}{i}{}{}", c.tipo, c.id), campo(i, c))));
+    r.extend(lista(Datos.get_campos()).iter().enumerate().filter(|(_, c)| !(ajustes && c.id == "salir" && !estrecho()) && (c.id.is_empty() || c.id != Datos.get_guarda())).map(|(i, c)| t(&format!("{titulo}{s}{i}{}{}", c.tipo, c.id), campo(i, c))));
+    if Datos.get_cambiado() {
+        let mal = Datos.get_insiste();
+        r.push(t("sin-guardar", html! { div.sin-guardar .mal[mal] role="status" { b { (if mal { "Guarda o descarta antes de seguir" } else { "Tienes cambios sin guardar" }) } button.sec type="button" data-a="p:descartar" { "Descartar" } button type="button" data-a=(format!("p:{}", Datos.get_guarda())) { (Datos.get_guarda_texto()) } } }));
+    }
     r
 }
 pub fn tras_dialogo() {
@@ -631,12 +644,13 @@ fn campo(i: usize, c: &Campo) -> Markup {
     let clave = format!("campo:{i}");
     match c.tipo.as_str() {
         "titulo" => html! { h3 { (c.texto) } },
+        "vacio" => html! { div.vacio { i { (ico(&op(0))) } p { (c.texto) } } },
         "nota" => html! { p.nota { (c.texto) } },
-        "texto" => html! { label { (c.texto) input value=(c.valor) data-i=(clave) data-foco[i == 0] autocomplete="off" maxlength="300"; } },
+        "texto" => html! { label { (c.texto) input value=(c.valor) placeholder=(op(0)) data-i=(clave) data-foco[i == 0] autocomplete="off" maxlength="300"; } },
         "secreto" => html! { label { (c.texto) input type="password" data-i=(clave) autocomplete=(if c.id == "nueva" { "new-password" } else { "current-password" }) maxlength="72"; } },
         "area" => html! { label { (c.texto) textarea rows="4" data-i=(clave) { (c.valor) } } },
         "color" => html! { label { (c.texto) input type="color" value=(c.valor) data-i=(clave); } },
-        "casilla" => html! { label.linea { input type="checkbox" checked[c.marcado] data-i=(clave); span { (c.texto) @if !c.valor.is_empty() { small { (c.valor) } } } } },
+        "casilla" => html! { label.linea { input type="checkbox" checked[c.marcado] data-i=(clave); @if op(0) == "cara" { (cara(Cara { letra: &op(2), tono: tono(&op(3)), ruta: &op(1), marco: "", estado: "" }, None, None)) } span { (c.texto) @if !c.valor.is_empty() { small { (c.valor) } } } } },
         "barra" => {
             let (min, max) = (c.indice / 1000, c.indice % 1000);
             html! { label.barra { span.par { (c.texto) output { (c.valor) } } input type="range" min=(min) max=(max) value=(c.valor) data-i=(clave) data-fin=[c.marcado.then(|| op(0))]; } }
@@ -647,6 +661,9 @@ fn campo(i: usize, c: &Campo) -> Markup {
         "boton" | "flojo" | "peligro" => html! { button type="button" .sec[c.tipo == "flojo"] .peligro[c.tipo == "peligro"] data-a=(format!("p:{}", c.id)) { (c.texto) } },
         "fila" => {
             let clase = op(0);
+            if clase == "teclado" {
+                return html! { div.atajo { span { (c.texto) } kbd { (c.valor) } } };
+            }
             html! { div.renglon .grupo[clase == "categoria"] { button.sec type="button" disabled[c.id.is_empty()] data-a=(format!("p:{}", c.id)) {
                 @if clase == "cara" { (cara(Cara { letra: &op(2), tono: tono(&op(3)), ruta: &op(1), marco: "", estado: "" }, None, None)) } @else if clase == "punto" { i.punto style=(format!("background:{}", tono(&op(1)))) {} } @else { (ico(&clase)) }
                 span { b.corto { (c.texto) } @if !c.valor.is_empty() && clase != "categoria" { small.corto { (c.valor) } } }

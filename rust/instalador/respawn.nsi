@@ -43,7 +43,7 @@ Section
   CreateShortcut "$DESKTOP\Respawn.lnk" "$INSTDIR\Respawn.exe" "" "$INSTDIR\icono-2.ico"
   System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
   WriteRegStr HKCU "${CLAVE}" "DisplayName" "Respawn"
-  WriteRegStr HKCU "${CLAVE}" "DisplayVersion" "5.0.3"
+  WriteRegStr HKCU "${CLAVE}" "DisplayVersion" "5.0.4"
   WriteRegStr HKCU "${CLAVE}" "DisplayIcon" "$INSTDIR\icono-2.ico"
   WriteRegStr HKCU "${CLAVE}" "UninstallString" '"$INSTDIR\Desinstalar.exe"'
   WriteRegDWORD HKCU "${CLAVE}" "NoModify" 1

@@ -117,9 +117,18 @@ impl Bus {
     }
 }
 
+/// Hay algo sin guardar: sale la barra de abajo.
+fn tocado(v: &slint::Weak<Ventana>) {
+    if let Some(v) = v.upgrade() {
+        let d = v.global::<Datos>();
+        d.set_cambiado(!d.get_guarda().is_empty());
+        d.set_insiste(false);
+    }
+}
 fn anotar(v: &slint::Weak<Ventana>, i: i32, t: String) {
     if let Some(c) = v.upgrade().and_then(|v| v.global::<Datos>().get_campos().row_data(i as usize)) {
         FORMULARIO.with_borrow_mut(|f| f.insert(c.id.to_string(), t));
+        tocado(v);
     }
 }
 
@@ -253,6 +262,15 @@ fn conectar(v: &Ventana, bus: &Bus) {
     d.on_mensaje(move |q, i| b.enviar(Accion::Mensaje(q.into(), i.into())));
     let (b, w) = (bus.clone(), v.as_weak());
     d.on_pulsar(move |i| {
+        let mut i = i;
+        if let Some(v) = w.upgrade() {
+            let d = v.global::<Datos>();
+            if i == "descartar" {
+                i = format!("ajustes:{}", d.get_pestanas().row_data(d.get_pestana() as usize).unwrap_or_default()).into();
+            } else if i.starts_with("ajustes:") && d.get_dialogo() && d.get_cambiado() {
+                return d.set_insiste(true);
+            }
+        }
         let mut f = FORMULARIO.with_borrow(|f| f.clone());
         if let Some(v) = w.upgrade().filter(|_| i == "hallar") {
             let d = v.global::<Datos>();
@@ -260,6 +278,19 @@ fn conectar(v: &Ventana, bus: &Bus) {
         }
         b.enviar(Accion::Pulsar(i.into(), f));
     });
+    let w = v.as_weak();
+    d.on_fuera(move || if let Some(v) = w.upgrade() {
+        let d = v.global::<Datos>();
+        if d.get_cambiado() { d.set_insiste(true) } else { d.set_dialogo(false) }
+    });
+    let w = v.as_weak();
+    d.on_campo_intro(move |i| if let Some(v) = w.upgrade() {
+        let d = v.global::<Datos>();
+        if let Some(c) = d.get_campos().iter().skip(i as usize + 1).find(|c| matches!(c.tipo.as_str(), "boton" | "peligro")) {
+            d.invoke_pulsar(c.id);
+        }
+    });
+    d.on_ajustes_que(|q| slint::ModelRc::new(slint::VecModel::from(menus::buscar_ajuste(&q))));
     let w = v.as_weak();
     d.on_campo_texto(move |i, t| anotar(&w, i, t.into()));
     let w = v.as_weak();
