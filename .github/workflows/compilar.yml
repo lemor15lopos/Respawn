@@ -20,7 +20,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        parte: [windows, web]
+        parte: [windows, web, pruebas-windows, pruebas-web]
+    env:
+      PARTE: ${{ matrix.parte }}
     steps:
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@v7
@@ -47,8 +49,8 @@ jobs:
           bash compilar.sh test --locked -p respawn --features prueba
           bash compilar.sh build --locked --release -p respawn
           cp "$LOCALAPPDATA/respawn-target/release/respawn.exe" ../Respawn.exe
-      - name: Web
-        if: matrix.parte == 'web'
+      - name: Herramientas y web
+        if: endsWith(matrix.parte, 'web')
         working-directory: rust
         env:
           GH_TOKEN: ${{ github.token }}
@@ -60,12 +62,35 @@ jobs:
           gh release download version_134.a -R WebAssembly/binaryen -p 'binaryen-version_134.a-x86_64-windows.tar.gz' -O o.tgz
           tar -xzf b.tgz -C "$B" --strip-components=1
           tar -xzf o.tgz -C "$O" --strip-components=1
-          HILOS=4 bash web/crear_web.sh 23 ../salida-web
+          [ "$PARTE" = web ] && { HILOS=4 bash web/crear_web.sh 23 ../salida-web; exit; }
+          T="$(cygpath -m "$LOCALAPPDATA")/respawn-web"; W=../webp; mkdir -p "$W"
+          CARGO_TARGET_DIR="$T" bash compilar.sh build --locked -p respawn_web --target wasm32-unknown-unknown --features prueba
+          "$B/wasm-bindgen.exe" "$T/wasm32-unknown-unknown/debug/respawn_web.wasm" --target web --no-typescript --out-dir "$W" --out-name respawn
+          mv "$W/respawn_bg.wasm" "$W/respawn.wasm"; sed -i 's/respawn_bg\.wasm/respawn.wasm/' "$W/respawn.js"
+          cp web/estatico/* "$W/"
+          cp ../limpia.wasm "$W/"; sed -i 's/VER/prueba/g' "$W/index.html" "$W/sw.js"
+      - name: Pruebas de la app
+        if: startsWith(matrix.parte, 'pruebas')
+        working-directory: rust
+        env:
+          SINVOZ: '1'
+        run: |
+          mkdir ../mod; (cd ../mod; npm init -y > /dev/null; npm i --no-audit --no-fund @electric-sql/pglite@0.6.4 playwright-core@1.66.1)
+          export MODULOS="$(cygpath -m "$PWD/../mod/node_modules")"; S="$(cygpath -m "$PWD/../salida-pruebas")"
+          if [ "$PARTE" = pruebas-web ]; then
+            export WEB="$(cygpath -m "$PWD/../webp")"; bash pruebas/nube.sh web "$S" menus grupos app paridad comodo
+          else
+            bash compilar.sh build --locked -p respawn --features prueba
+            bash pruebas/nube.sh "$(cygpath -m "$LOCALAPPDATA")/respawn-target/debug/respawn.exe" "$S" menus grupos app paridad comodo mudo actualizar registro
+          fi
       - uses: actions/upload-artifact@v7
+        if: always()
         with:
           name: respawn-${{ matrix.parte }}
           path: |
             Respawn.exe
             salida-web/
-          if-no-files-found: error
+            salida-pruebas/**/*.png
+            salida-pruebas/*.log
+          if-no-files-found: warn
           retention-days: 7
